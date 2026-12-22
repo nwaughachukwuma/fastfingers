@@ -26,8 +26,25 @@ Live: https://gw-fastfingers.pages.dev
 
 ## Finger reading
 
+The player picks one of two readers with the **Hand reader** switch on the home, get-ready and results screens. The choice is kept in the browser. HaMeR is the default and is experimental.
+
+| Reader | Model | Socket | Reply per frame | Answer locks after |
+|---|---|---|---|---|
+| HaMeR | `geopavlakos/hamer`, method `pose` (set `HAMER_MODEL`) | Realtime API, `WS /v1/ws` | 21 joints per hand, in 3D | 3 reads in a row that agree |
+| Gemma 4 | `google/gemma4-26b-a4b-it` (set `SYSTEMONE_MODEL`) | `WS /v1/ws/systemone` | A decision with a probability per label | 2 reads in a row that agree, or 1 read at 0.97 |
+
+HaMeR returns joints, not a count. The page counts the fingers in `handCount` (`public/fingers.js`):
+
+- It reads the hand that is highest in the frame and skips a hand with a detection score below 0.5.
+- A finger is raised when the line from its knuckle to its tip is at least 0.94 of the length of the finger.
+- The thumb is raised when its tip is more than 0.7 palm lengths from each joint of the other fingers.
+- HaMeR needs a person in the frame to find a hand. An open hand with the fingers held together can read as 4.
+- When HaMeR has no running replica, the page shows a wait time and the player can pick Gemma 4.
+
+Gemma 4 details:
+
 - One SystemOne session per game on `WS /v1/ws/systemone`, opened by the server, question `fingers`, labels `none, one … five`, each with a written definition, `detail: "auto"`, `max_inflight: 1`.
-- The page sends one 640 px JPEG, waits for its decision, then sends the next. Frames are sent only on the get-ready screen, during the countdown and while a question is open.
+- The page sends one 640 px JPEG, waits for its reply, then sends the next, and stays under the `max_fps` of the session. Frames are sent only on the get-ready screen, during the countdown and while a question is open.
 - An answer locks when two reads in a row agree with probability ≥ 0.5, or one read is ≥ 0.97. "No hand" and counts above the number of options do not clear a locked answer.
 - Model: `google/gemma4-26b-a4b-it` (set `SYSTEMONE_MODEL`). See Accuracy for why it is not DiffusionGemma.
 - EmbeddingGemma 2 is not used. It cannot make a count more accurate; it only skipped unchanged frames in Live Reactions.
@@ -43,7 +60,7 @@ Live: https://gw-fastfingers.pages.dev
 
 | Route | Use |
 |---|---|
-| `WS /api/reader` | Finger reader. Send JPEG frames, receive `decision` events. A refused socket gets `reader.refused` with a reason. |
+| `WS /api/reader?reader=hamer\|gemma` | Finger reader. Send JPEG frames. HaMeR returns `realtime.delta.v1alpha` items and Gemma 4 returns `decision` events. A refused socket gets `reader.refused` with a reason. |
 | `POST /api/game/start` | `{playerId, name}` → `gameId`, 10 questions without answers, timing. |
 | `POST /api/game/answer` | `{gameId, index, choice, ms}` → `correct, answer, why`. |
 | `POST /api/game/finish` | `{gameId}` → `correct, total, avgMs, rank`. |
@@ -54,7 +71,7 @@ Live: https://gw-fastfingers.pages.dev
 
 ```bash
 npm install
-npm test                         # 11 unit tests
+npm test                         # 16 unit tests
 npm run db:local                 # create the local D1 tables
 node test/e2e-node.mjs           # full 10-question game on a mock gateway 
 npx playwright install chromium && PLAYWRIGHT_PATH=$(npm root -g)/playwright node test/e2e.mjs   # same game in Chromium with a fake camera, saves screenshots to test/out/

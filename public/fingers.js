@@ -23,6 +23,49 @@ export function systemoneCreate(model, { maxInflight = 1 } = {}) {
   };
 }
 
+export const READERS = {
+  hamer: { label: "HaMeR", confirm: 3 },
+  gemma: { label: "Gemma 4", confirm: 2 },
+};
+export const DEFAULT_READER = "hamer";
+export const readerId = (v) => (Object.hasOwn(READERS, v ?? "") ? v : DEFAULT_READER);
+
+export function hamerCreate(model) {
+  return { type: "session.create", version: "v1alpha", model, method: "pose" };
+}
+
+const FOUR = ["index", "middle", "ring", "pinky"];
+const JOINTS = ["mcp", "pip", "dip", "tip"];
+const STRAIGHT = 0.94;
+const THUMB_GAP = 0.7;
+const MIN_HAND = 0.5;
+const HAND_P = 0.9;
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+export function handCount(content) {
+  const labels = content?.kpts_labels;
+  const hands = (content?.items || []).filter((h) => (h.score ?? 1) >= MIN_HAND && Array.isArray(h.kpts_xyz) && Array.isArray(h.bbox_xywh));
+  if (!hands.length || !Array.isArray(labels)) return { count: 0, p: HAND_P };
+  const top = (h) => h.bbox_xywh[1] + h.bbox_xywh[3] / 2;
+  const hand = hands.reduce((a, b) => (top(b) < top(a) ? b : a));
+  const at = (name) => hand.kpts_xyz[labels.indexOf(name)];
+  const names = ["wrist", ...["thumb", ...FOUR].flatMap((f) => JOINTS.map((j) => `${f}_${j}`))];
+  if (names.some((n) => !at(n))) return null;
+  const straight = (f) => {
+    const [a, b, c, d] = JOINTS.map((j) => at(`${f}_${j}`));
+    return dist(a, d) / (dist(a, b) + dist(b, c) + dist(c, d)) > STRAIGHT;
+  };
+  const palm = dist(at("wrist"), at("middle_mcp"));
+  const tip = at("thumb_tip");
+  const gap = Math.min(...FOUR.flatMap((f) => JOINTS.map((j) => dist(tip, at(`${f}_${j}`))))) / palm;
+  return { count: FOUR.filter(straight).length + (gap > THUMB_GAP ? 1 : 0), p: HAND_P };
+}
+
+export function readEvent(ev) {
+  if (ev?.type === "realtime.delta.v1alpha") return handCount(ev.content);
+  return readCount(ev);
+}
+
 export function readCount(decision) {
   const a = decision?.answers?.fingers;
   if (!a) return null;

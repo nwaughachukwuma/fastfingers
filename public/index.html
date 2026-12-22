@@ -40,6 +40,7 @@
       <h1 class="hero">Answer with your <em>fingers.</em></h1>
       <p class="lead">Ten quick questions, five seconds each. Hold up 1 to 4 fingers to pick an answer. No mouse, no keys.</p>
       <a href="#/play" class="btn dark">Play now →</a>
+      <div class="pick" role="group" aria-label="Hand reader"></div>
       <a href="#/progress" class="link">View your progress</a>
       <a href="#/leaderboard" class="link">View the leaderboard</a>
       <small class="muted">Free to play. Your video frames are not stored.</small>
@@ -59,6 +60,7 @@
           <label class="field">Your name on the leaderboard
             <input id="nameInput" maxlength="24" placeholder="Player" autocomplete="nickname" />
           </label>
+          <div class="pick" role="group" aria-label="Hand reader"></div>
           <p id="setupMsg" class="msg"></p>
           <button id="startBtn" class="btn dark" disabled>Start →</button>
         </div>
@@ -97,7 +99,9 @@
         <div><b id="rRank">–</b><span>rank</span></div>
       </div>
       <ul id="rList" class="rlist"></ul>
+      <p id="rReader" class="muted"></p>
       <a href="#/play" class="btn dark">Play again →</a>
+      <div class="pick" role="group" aria-label="Hand reader"></div>
       <a href="#/progress" class="link">View your progress</a>
       <a href="#/leaderboard" class="link">See the leaderboard</a>
     </section>

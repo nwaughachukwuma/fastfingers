@@ -63,6 +63,10 @@ h2 { font-size: 32px; letter-spacing: -.03em; margin: 6px 0 12px; }
 .steps { padding-left: 20px; color: #333; line-height: 1.55; display: grid; gap: 6px; }
 .field { display: grid; gap: 6px; font-size: 13px; color: var(--muted); margin: 18px 0 8px; }
 .field input { font: 16px var(--sans); padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: #fff; }
+.pick { display: inline-flex; align-items: center; gap: 4px; padding: 4px; margin: 6px 0; border: 1px solid var(--line); border-radius: 999px; background: #fff; font: 600 13px var(--sans); }
+.pick span { padding: 0 8px 0 10px; color: var(--muted); font-weight: 500; }
+.pick button { border: 0; border-radius: 999px; padding: 7px 14px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
+.pick button.on { background: var(--green); color: #fff; }
 .msg { min-height: 20px; color: #b3452b; font-size: 14px; margin: 4px 0 14px; }
 .cam-box { position: relative; border-radius: 18px; overflow: hidden; background: #0d1715; aspect-ratio: 4 / 3; display: grid; place-items: center; }
 .cam-box video, .pip video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }

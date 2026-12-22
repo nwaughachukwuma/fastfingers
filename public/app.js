@@ -1,5 +1,5 @@
 import { GatewaySession } from "./gateway.js";
-import { readCount, AnswerTracker } from "./fingers.js";
+import { readEvent, AnswerTracker, READERS, readerId } from "./fingers.js";
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -8,6 +8,7 @@ const PLAYER_KEY = "snaq-live:player";
 const NAME_KEY = "snaq-live:name";
 const TOUR_KEY = "snaq-live:toured";
 const READY_KEY = "snaq-live:ready";
+const READER_KEY = "snaq-live:reader";
 const BUSY = "The answer reader is busy. Try again in a moment.";
 const FRAME_TIMEOUT_MS = 3000;
 const TOUR = [
@@ -18,6 +19,9 @@ const TOUR = [
 
 const st = {
   playerId: localStorage.getItem(PLAYER_KEY) || newId(),
+  reader: readerId(localStorage.getItem(READER_KEY)),
+  sentAt: 0,
+  reads: [],
   stream: null,
   session: null,
   refusal: "",
@@ -95,7 +99,7 @@ async function grabFrame() {
 async function openReader() {
   if (st.session) return;
   st.refusal = "";
-  st.session = new GatewaySession({ url: `${location.origin.replace(/^http/, "ws")}/api/reader`, onEvent, onStatus, maxRetries: 4 });
+  st.session = new GatewaySession({ url: `${location.origin.replace(/^http/, "ws")}/api/reader?reader=${st.reader}`, onEvent, onStatus, maxRetries: 4 });
   await st.session.open();
   readLoop();
 }
@@ -181,21 +185,20 @@ function onStatus(s) {
   }
 }
 
+function settle(frame, ev) {
+  const w = st.waiters.get(frame);
+  st.waiters.delete(frame);
+  w?.(ev);
+}
+
 function onEvent(ev) {
-  if (ev.type === "reader.refused") {
-    st.refusal = ev.message;
-  } else if (ev.type === "decision") {
-    const w = st.waiters.get(ev.frame);
-    st.waiters.delete(ev.frame);
-    w?.(ev);
-  } else if (ev.type === "error" && ev.frame != null) {
-    const w = st.waiters.get(ev.frame);
-    st.waiters.delete(ev.frame);
-    w?.(null);
-  } else if (ev.type === "frame.dropped") {
-    const w = st.waiters.get(ev.frame);
-    st.waiters.delete(ev.frame);
-    w?.(null);
+  if (ev.type === "reader.refused") st.refusal = ev.message;
+  else if (ev.type === "decision") settle(ev.frame, ev);
+  else if (ev.type === "realtime.delta.v1alpha") settle(ev.frame_id + 1, ev);
+  else if (ev.type === "frame.dropped" || (ev.type === "error" && ev.frame != null)) settle(ev.frame, null);
+  else if (ev.type === "error" && ev.error_type === "model_provisioning_error" && st.session) {
+    st.refusal = `${READERS[st.reader].label} is starting up. Try again in about ${Math.ceil((ev.retry_after || 60) / 60)} min, or pick the other reader.`;
+    st.session.fatal = ev;
   }
 }
 
@@ -209,6 +212,8 @@ async function readLoop() {
       continue;
     }
     const tag = st.tag;
+    const pace = s.info?.max_fps ? 1000 / s.info.max_fps + 10 - (performance.now() - st.sentAt) : 0;
+    if (pace > 0) await sleep(pace);
     const buf = await grabFrame();
     if (!buf) {
       await sleep(100);
@@ -219,6 +224,7 @@ async function readLoop() {
       await sleep(100);
       continue;
     }
+    st.sentAt = at;
     const frame = ++st.frameNo;
     const ev = await new Promise((resolve) => {
       st.waiters.set(frame, resolve);
@@ -230,7 +236,8 @@ async function readLoop() {
       }, FRAME_TIMEOUT_MS);
     });
     if (!ev || tag !== st.tag) continue;
-    const r = readCount(ev);
+    if (st.active) st.reads.push(performance.now() - at);
+    const r = readEvent(ev);
     if (r) onReading(r, at);
   }
 }
@@ -330,7 +337,9 @@ async function runGame(name) {
     return e.message;
   }
   localStorage.setItem(READY_KEY, "1");
-  st.game = { ...game, results: [] };
+  st.game = { ...game, results: [], reader: st.reader };
+  st.reads = [];
+  st.tracker.confirm = READERS[st.reader].confirm;
   st.active = true;
   const mine = () => st.active && st.game?.gameId === game.gameId;
   history.replaceState(null, "", "#/play");
@@ -435,6 +444,8 @@ function showResults(fin) {
   $("rAcc").textContent = `${Math.round((correct / 10) * 100)}%`;
   $("rAvg").textContent = fin.avgMs != null ? `${(fin.avgMs / 1000).toFixed(1)}s` : "–";
   $("rRank").textContent = fin.rank ? `#${fin.rank}` : "–";
+  const ms = [...st.reads].sort((a, b) => a - b);
+  $("rReader").textContent = st.game ? `Read with ${READERS[st.game.reader].label}: ${ms.length} reads, median ${Math.round(ms[ms.length >> 1] || 0)} ms.` : "";
   $("rList").innerHTML = "";
   for (const r of results) {
     const li = document.createElement("li");
@@ -556,7 +567,10 @@ function route() {
     renderTour();
     return show("tour");
   }
-  if (h === "setup") return enterSetup();
+  if (h === "setup") {
+    if (st.active) leavePlay();
+    return enterSetup();
+  }
   if (h === "leaderboard") return loadBoard();
   if (h === "progress") return loadProgress();
   if (h === "how") return show("how");
@@ -576,6 +590,27 @@ $("tourNext").onclick = () => {
   renderTour();
 };
 $("tourSkip").onclick = endTour;
+function renderPick() {
+  document.querySelectorAll(".pick").forEach((el) => {
+    if (!el.children.length) el.innerHTML = `<span>Hand reader</span>${Object.entries(READERS).map(([id, r]) => `<button type="button" data-reader="${id}">${r.label}</button>`).join("")}`;
+    el.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("on", b.dataset.reader === st.reader);
+      b.setAttribute("aria-pressed", String(b.dataset.reader === st.reader));
+    });
+  });
+}
+document.addEventListener("click", (e) => {
+  const id = e.target.closest?.(".pick button")?.dataset.reader;
+  if (!id || id === st.reader || st.active) return;
+  st.reader = id;
+  localStorage.setItem(READER_KEY, id);
+  renderPick();
+  if (!$("setup").classList.contains("hidden")) {
+    closeReader();
+    enterSetup();
+  }
+});
+renderPick();
 $("menuBtn").onclick = () => $("menuList").classList.toggle("hidden");
 $("camBtn").onclick = enterSetup;
 $("startBtn").onclick = startFromSetup;

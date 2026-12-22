@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { startMock } from "./mock-gateway.mjs";
 import { BANK } from "../lib/bank.js";
 import { GatewaySession } from "../public/gateway.js";
-import { readCount, AnswerTracker, LABELS } from "../public/fingers.js";
+import { readCount, readEvent, AnswerTracker, LABELS } from "../public/fingers.js";
 
 const PORT = 8789;
 const SITE = `http://127.0.0.1:${PORT}`;
@@ -19,7 +19,7 @@ const post = async (path, body) => {
 };
 
 const mock = await startMock();
-writeFileSync(".dev.vars", `VLMRUN_API_KEY=vlm_test_key\nVLMRUN_MINT_URL=${mock.http}/v1/ws/client_secrets\nGATEWAY_WS=${mock.ws}\nSESSIONS_PER_IP_HOUR=3\n`);
+writeFileSync(".dev.vars", `VLMRUN_API_KEY=vlm_test_key\nVLMRUN_MINT_URL=${mock.http}/v1/ws/client_secrets\nGATEWAY_WS=${mock.ws}\nSESSIONS_PER_IP_HOUR=6\n`);
 const dev = spawn("npx", ["wrangler", "pages", "dev", "public", "--port", String(PORT), "--ip", "127.0.0.1"], { env: { ...process.env, WRANGLER_SEND_METRICS: "false" }, stdio: "ignore", detached: true });
 for (let i = 0; i < 120; i++) {
   try {
@@ -28,15 +28,15 @@ for (let i = 0; i < 120; i++) {
   await wait(500);
 }
 const READER = `ws://127.0.0.1:${PORT}/api/reader`;
-async function probe() {
+async function probe(reader = "gemma") {
   const events = [];
   let decide;
   const s = new GatewaySession({
-    url: READER,
+    url: reader ? `${READER}?reader=${reader}` : READER,
     maxRetries: 0,
     onEvent: (ev) => {
       events.push(JSON.stringify(ev));
-      if (ev.type === "decision") decide?.(ev);
+      if (ev.type === "decision" || ev.type === "realtime.delta.v1alpha") decide?.(ev);
     },
   });
   await s.open();
@@ -49,7 +49,7 @@ async function probe() {
       setTimeout(() => r(null), 3000);
     });
     s.sendFrame(FRAME);
-    read = readCount(await got);
+    read = readEvent(await got);
   }
   s.close();
   await wait(300);
@@ -78,7 +78,7 @@ try {
   let tag = 0;
   const seen = [];
   const session = new GatewaySession({
-    url: `${READER}`,
+    url: `${READER}?reader=gemma`,
     onStatus: (s) => {
       if (s === "live") frameNo = 0;
     },
@@ -177,8 +177,21 @@ try {
   const hop = await probe();
   await fetch(`${mock.http}/mock/redirect/off`, { method: "POST" });
   check(hop.live && hop.read?.count === 0 && mock.state.redirects === 1 && !hop.events.some((e) => e.includes("redirect") || e.includes("ek_")), "an edge redirect is followed on the server and hidden from the browser");
-  const third = await probe();
-  check(third.live, "a third reader inside the limit opens");
+  await setLabel("three");
+  const hands = await probe("hamer");
+  const made = mock.state.creates.at(-1);
+  check(hands.live && hands.read?.count === 3 && made.model === "geopavlakos/hamer" && made.method === "pose" && made.version === "v1alpha", `the HaMeR reader opens on the frames socket and reads 3 fingers from hand joints (${JSON.stringify(hands.read)})`);
+  check(!hands.events.some((e) => e.includes("ek_") || e.includes("vlm_test_key")), "no key or secret in HaMeR reader events");
+  await setLabel("five");
+  const byDefault = await probe("");
+  check(byDefault.live && byDefault.read?.count === 5 && mock.state.creates.at(-1).model === "geopavlakos/hamer", "a reader with no choice named opens on HaMeR");
+  await setLabel("none");
+  await fetch(`${mock.http}/mock/provisioning/on`, { method: "POST" });
+  const cold = await probe("hamer");
+  await fetch(`${mock.http}/mock/provisioning/off`, { method: "POST" });
+  check(!cold.live && cold.events.some((e) => e.includes("model_provisioning_error") && e.includes("240")) && cold.events.some((e) => e.includes('"code":1013')), "a HaMeR cold start reaches the browser with its wait time");
+  const sixth = await probe();
+  check(sixth.live, "a sixth reader inside the limit opens");
   const limited = await probe();
   check(!limited.live && limited.events.some((e) => e.includes("reader.refused") && e.includes("this hour")), "per-IP reader limit holds and says why");
 } catch (e) {

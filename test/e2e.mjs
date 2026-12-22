@@ -75,7 +75,7 @@ try {
     if (text.includes("ek_") || text.includes("vlm_test_key")) secrets.push(r.url());
   });
   page.on("websocket", (ws) => {
-    check(ws.url() === `ws://127.0.0.1:${PORT}/api/reader`, `the browser opens its socket to the site only (${ws.url()})`);
+    check(/^ws:\/\/127\.0\.0\.1:8788\/api\/reader\?reader=(hamer|gemma)$/.test(ws.url()), `the browser opens its socket to the site only (${ws.url()})`);
     ws.on("framereceived", (f) => typeof f.payload === "string" && (f.payload.includes("ek_") || f.payload.includes("vlm_test_key")) && secrets.push("socket"));
   });
   await page.goto(SITE);
@@ -89,6 +89,7 @@ try {
   await page.click("#tourNext");
   await page.waitForSelector("#home:not(.hidden)");
   check((await page.textContent("#home small")) === "Free to play. Your video frames are not stored.", "home says video frames are not stored");
+  check((await page.textContent("#home .pick button.on")) === "HaMeR", "home shows the reader switch with HaMeR selected");
   await page.screenshot({ path: `${OUT}02_home.png` });
   await page.click("#home .btn");
   await page.waitForSelector("#setup:not(.hidden)");
@@ -96,6 +97,7 @@ try {
   await page.waitForFunction(() => !document.getElementById("startBtn").disabled, null, { timeout: 15000 });
   await page.waitForFunction(() => document.getElementById("setupChip").textContent.includes("2"), null, { timeout: 5000 });
   check(true, "setup shows the live finger count (I see 2)");
+  check((await page.textContent("#setup .pick button.on")) === "HaMeR", "setup shows the same reader choice");
   await page.fill("#nameInput", "Test Pilot");
   await page.screenshot({ path: `${OUT}03_setup.png` });
   await setLabel("none");
@@ -152,7 +154,10 @@ try {
   check(s.maxOpen <= 1, `at most one gateway socket open at a time (max ${s.maxOpen})`);
   check(s.open === 0, `socket closed after the game (open ${s.open})`);
   check(s.inflightViolations === 0, `one frame in flight at a time (violations ${s.inflightViolations})`);
-  check(s.creates.every((c) => c.model === "google/gemma4-26b-a4b-it" && c.detail === "auto"), "sessions use Gemma 4 26B at detail auto");
+  check(s.creates.length > 0 && s.creates.every((c) => c.model === "geopavlakos/hamer" && c.method === "pose"), "the first game reads with HaMeR hand pose");
+  check(s.rateDrops === 0, `frames are paced to the reader's rate (${s.rateDrops} rate drops)`);
+  const readWith = await page.textContent("#rReader");
+  check(/^Read with HaMeR: \d+ reads, median \d+ ms\.$/.test(readWith), `results say which reader was used: "${readWith}"`);
   console.log(`     reads sent during setup and game: ${s.reads}`);
   await page.click("#results a[href='#/leaderboard']");
   await page.waitForSelector("#boardBody tr.you");
@@ -175,6 +180,9 @@ try {
   await page.click("#board a[href='#/']");
   await page.waitForSelector("#home:not(.hidden)");
   await setLabel("none");
+  await page.click("#home .pick button[data-reader='gemma']");
+  check((await page.textContent("#home .pick button.on")) === "Gemma 4" && (await page.evaluate(() => localStorage.getItem("snaq-live:reader"))) === "gemma", "the switch selects Gemma 4 and keeps the choice");
+  await page.screenshot({ path: `${OUT}12_home_switch.png` });
   await page.click("#home .btn");
   await page.waitForSelector("#countdown:not(.hidden)", { timeout: 15000 });
   check(await page.isHidden("#setup"), "after the first game, play skips the name and how-to screen");
@@ -184,6 +192,28 @@ try {
   const again = await page.evaluate(() => window.__cd.splice(0).join(""));
   check(again === "54321", `second game starts with the same clean countdown (${again})`);
   check((await page.evaluate(() => localStorage.getItem("snaq-live:name"))) === "Test Pilot", "the name is kept for the next game");
+  const second = (await (await fetch(`${mock.http}/mock/state`)).json()).creates.at(-1);
+  check(second.model === "google/gemma4-26b-a4b-it" && second.detail === "auto", "the second game reads with Gemma 4 26B at detail auto");
+  await page.click("#menuBtn");
+  await page.click("#menuList a[href='#/setup']");
+  await page.waitForSelector("#setup:not(.hidden)");
+  await page.waitForFunction(() => !document.getElementById("startBtn").disabled, null, { timeout: 15000 });
+  const before = (await (await fetch(`${mock.http}/mock/state`)).json()).sessions;
+  await setLabel("four");
+  await page.click("#setup .pick button[data-reader='hamer']");
+  await page.waitForFunction(() => document.getElementById("setupChip").textContent.includes("4"), null, { timeout: 15000 });
+  const after = await (await fetch(`${mock.http}/mock/state`)).json();
+  check(after.sessions === before + 1 && after.creates.at(-1).model === "geopavlakos/hamer", "changing the reader on the setup screen reconnects with the new reader");
+  await page.screenshot({ path: `${OUT}13_setup_switch.png` });
+  await setLabel("none");
+  await fetch(`${mock.http}/mock/provisioning/on`, { method: "POST" });
+  await page.click("#setup .pick button[data-reader='gemma']");
+  await page.waitForFunction(() => !document.getElementById("startBtn").disabled, null, { timeout: 15000 });
+  await page.click("#setup .pick button[data-reader='hamer']");
+  await page.waitForFunction(() => document.getElementById("setupMsg").textContent.includes("starting up"), null, { timeout: 15000 });
+  const coldMsg = await page.textContent("#setupMsg");
+  check(coldMsg === "HaMeR is starting up. Try again in about 4 min, or pick the other reader." && (await page.isDisabled("#startBtn")), `a HaMeR cold start shows a clear message: "${coldMsg}"`);
+  await fetch(`${mock.http}/mock/provisioning/off`, { method: "POST" });
   check(secrets.length === 0, `no key or secret reaches the browser ${secrets.join(" | ")}`);
   check(errors.length === 0, `no page errors ${errors.join(" | ")}`);
 } catch (e) {

@@ -3,8 +3,30 @@ import { createServer } from "node:http";
 
 const SYSTEMONE_FIELDS = new Set(["type", "model", "questions", "state", "detail", "steps", "samples", "reasoning_effort", "window", "stride", "max_inflight"]);
 
+const FRAMES_FIELDS = new Set(["type", "version", "model", "method", "method_params", "prompt", "response_format", "max_tokens", "max_inflight"]);
+const HAND_LABELS = ["wrist", ...["thumb", "index", "middle", "ring", "pinky"].flatMap((f) => ["mcp", "pip", "dip", "tip"].map((j) => `${f}_${j}`))];
+const MCP = { index: [-0.03, 0.09, 0], middle: [-0.01, 0.095, 0], ring: [0.01, 0.09, 0], pinky: [0.03, 0.08, 0] };
+const add = (a, b) => a.map((v, i) => v + b[i]);
+
+export function fakeHand(raised, { thumb = raised >= 5, y = 0.2, score = 0.95 } = {}) {
+  const up = Math.min(4, raised - (thumb && raised < 5 ? 1 : 0));
+  const xyz = [[0, 0, 0]];
+  xyz.push([-0.04, 0.03, 0], [-0.065, 0.04, 0], [-0.085, 0.05, 0], thumb ? [-0.105, 0.06, 0] : [-0.02, 0.07, 0.02]);
+  Object.values(MCP).forEach((m, i) => {
+    const bends = i < up ? [[0, 0.04, 0], [0, 0.065, 0], [0, 0.085, 0]] : [[0, 0.035, 0.01], [0, 0.03, 0.035], [0, 0.005, 0.03]];
+    xyz.push(m, ...bends.map((b) => add(m, b)));
+  });
+  return { bbox_xywh: [0.45, y, 0.1, 0.2], side: "right", score, kpts_xyz: xyz, kpts_xy: xyz.map(([x, v]) => [0.5 + x, y + 0.2 - v]) };
+}
+
+export function handsContent(label) {
+  const count = ["none", "one", "two", "three", "four", "five"].indexOf(label);
+  if (count < 0) return { object: "img.pose.hands3d", items: [] };
+  return { object: "img.pose.hands3d", items: [fakeHand(count)], kpts_labels: HAND_LABELS, params_model: "mano", units: "m" };
+}
+
 export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) {
-  const state = { label: "none", reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], inflightViolations: 0, redirect: false, redirects: 0 };
+  const state = { label: "none", reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], inflightViolations: 0, rateDrops: 0, provisioning: false, redirect: false, redirects: 0 };
   const server = createServer((req, res) => {
     if (req.method === "POST" && req.url === "/v1/ws/client_secrets") {
       const ok = req.headers.authorization === `Bearer ${key}`;
@@ -18,6 +40,11 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
     }
     if (req.method === "POST" && req.url.startsWith("/mock/redirect/")) {
       state.redirect = req.url.endsWith("/on");
+      res.writeHead(200).end("ok");
+      return;
+    }
+    if (req.method === "POST" && req.url.startsWith("/mock/provisioning/")) {
+      state.provisioning = req.url.endsWith("/on");
       res.writeHead(200).end("ok");
       return;
     }
@@ -42,6 +69,8 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
     let created = null;
     let frames = 0;
     let inflight = 0;
+    let lastRead = 0;
+    const hands = path === "/v1/ws";
     state.open++;
     state.maxOpen = Math.max(state.maxOpen, state.open);
     ws.on("close", () => state.open--);
@@ -57,6 +86,20 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
           inflight--;
           return ws.send(JSON.stringify({ type: "frame.dropped", frame }));
         }
+        if (hands) {
+          const now = Date.now();
+          if (now - lastRead < 80) {
+            state.rateDrops++;
+            inflight--;
+            return ws.send(JSON.stringify({ type: "frame.dropped", frame, inflight: 1, reason: "rate" }));
+          }
+          lastRead = now;
+          return setTimeout(() => {
+            inflight--;
+            state.reads++;
+            if (ws.readyState === 1) ws.send(JSON.stringify({ type: "realtime.delta.v1alpha", session_id: "mock", item_id: state.reads, frame_id: frame - 1, frame_ts: 0, latency_ms: 15, content: handsContent(state.label) }));
+          }, 15);
+        }
         setTimeout(() => {
           inflight--;
           state.reads++;
@@ -68,6 +111,21 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
         return;
       }
       const ev = JSON.parse(String(data));
+      if (!created && hands) {
+        const unknown = Object.keys(ev).filter((k) => !FRAMES_FIELDS.has(k));
+        if (ev.type !== "session.create" || unknown.length || ev.model !== "geopavlakos/hamer" || ev.method !== "pose") {
+          ws.send(JSON.stringify({ type: "error", error_type: "invalid_request_error", message: `bad session.create ${unknown}`, frame: null }));
+          return ws.close(1008);
+        }
+        if (state.provisioning) {
+          ws.send(JSON.stringify({ type: "error", error_type: "model_provisioning_error", message: "geopavlakos/hamer is starting up. Retry in about 240 s.", frame: null, retry_after: 240 }));
+          return ws.close(1013);
+        }
+        created = ev;
+        state.sessions++;
+        state.creates.push(ev);
+        return ws.send(JSON.stringify({ type: "session.created", session_id: `sess_${state.sessions}`, model: ev.model, method: ev.method, max_fps: 10, max_inflight: 1, max_frame_bytes: 2097152, max_cost: 5, expires_in: 600 }));
+      }
       if (!created) {
         const unknown = Object.keys(ev).filter((k) => !SYSTEMONE_FIELDS.has(k));
         const q = ev.questions?.fingers;

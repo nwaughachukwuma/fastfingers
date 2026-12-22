@@ -1,0 +1,17 @@
+{
+  "name": "gw-fastfingers",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "db:local": "wrangler d1 migrations apply gw-fastfingers --local",
+    "dev": "wrangler pages dev public --port 8788",
+    "e2e": "node test/e2e.mjs",
+    "eval": "node test/eval-systemone.mjs",
+    "deploy": "wrangler pages deploy public --project-name gw-fastfingers"
+  },
+  "devDependencies": {
+    "wrangler": "^4",
+    "ws": "^8.23.4"
+  }
+}

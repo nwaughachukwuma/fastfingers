@@ -1,0 +1,200 @@
+import { spawn } from "node:child_process";
+import { writeFileSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { startMock } from "./mock-gateway.mjs";
+import { BANK } from "../lib/bank.js";
+import { LABELS } from "../public/fingers.js";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_PATH || "playwright");
+const PORT = 8788;
+const SITE = `http://127.0.0.1:${PORT}`;
+const OUT = new URL("./out/", import.meta.url).pathname;
+mkdirSync(OUT, { recursive: true });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const check = (ok, msg) => {
+  console.log(`${ok ? "ok  " : "FAIL"} ${msg}`);
+  if (!ok) process.exitCode = 1;
+};
+
+const mock = await startMock();
+writeFileSync(".dev.vars", `VLMRUN_API_KEY=vlm_test_key\nVLMRUN_MINT_URL=${mock.http}/v1/ws/client_secrets\nGATEWAY_WS=${mock.ws}\n`);
+const dev = spawn("npx", ["wrangler", "pages", "dev", "public", "--port", String(PORT), "--ip", "127.0.0.1"], { env: { ...process.env, WRANGLER_SEND_METRICS: "false" }, stdio: ["ignore", "pipe", "pipe"], detached: true });
+let devLog = "";
+dev.stdout.on("data", (d) => (devLog += d));
+dev.stderr.on("data", (d) => (devLog += d));
+for (let i = 0; i < 120; i++) {
+  try {
+    if ((await fetch(SITE)).ok) break;
+  } catch {}
+  await wait(500);
+}
+const grabbed = (page) =>
+  page.evaluate(() => {
+    const c = document.getElementById("grab");
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let h = 0;
+    for (let i = 0; i < d.length; i += 97) h = (h * 31 + d[i]) | 0;
+    return h;
+  });
+const setLabel = (l) => fetch(`${mock.http}/mock/label/${l}`, { method: "POST" });
+
+let browser;
+try {
+  const r = await fetch(`${SITE}/api/game/answer`, { method: "POST", body: JSON.stringify({ gameId: "nope_nope_nope", index: 0 }) });
+  check(r.status === 404, `unknown game is refused (${r.status})`);
+  const early = await (await fetch(`${SITE}/api/game/start`, { method: "POST", body: JSON.stringify({ playerId: "speedrunner01" }) })).json();
+  const fast = await fetch(`${SITE}/api/game/answer`, { method: "POST", body: JSON.stringify({ gameId: early.gameId, index: 0, choice: 0, ms: 1 }) });
+  check(fast.status === 409, `an answer sent before the timer could end is refused (${fast.status})`);
+  check(early.questions.every((q) => q.answer === undefined && q.why === undefined), "start returns questions without answers");
+
+  browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 }, permissions: ["camera"] });
+  await ctx.addInitScript(() => {
+    window.__cd = [];
+    let last = 1;
+    const tick = () => {
+      const box = document.getElementById("countdown");
+      const num = document.getElementById("cdNum");
+      if (box && num && !box.classList.contains("hidden") && /^[0-9]$/.test(num.textContent)) {
+        const o = Number(getComputedStyle(num).opacity);
+        if (last < 0.6 && o >= 0.6) window.__cd.push(num.textContent);
+        last = o;
+      } else last = 0;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const secrets = [];
+  page.on("response", async (r) => {
+    if (!r.url().includes("/api/")) return;
+    const text = await r.text().catch(() => "");
+    if (text.includes("ek_") || text.includes("vlm_test_key")) secrets.push(r.url());
+  });
+  page.on("websocket", (ws) => {
+    check(ws.url() === `ws://127.0.0.1:${PORT}/api/reader`, `the browser opens its socket to the site only (${ws.url()})`);
+    ws.on("framereceived", (f) => typeof f.payload === "string" && (f.payload.includes("ek_") || f.payload.includes("vlm_test_key")) && secrets.push("socket"));
+  });
+  await page.goto(SITE);
+  await page.waitForSelector("#tour:not(.hidden)");
+  check((await page.textContent("#topLabel")) === "KNOWLEDGE SPRINT", "top label says KNOWLEDGE SPRINT");
+  check((await page.textContent("#tourTitle")) === "Fingers are your answers.", "tour card 1 says Fingers are your answers.");
+  await page.screenshot({ path: `${OUT}01_tour.png` });
+  await page.click("#tourNext");
+  await page.click("#tourNext");
+  check((await page.textContent("#tourTitle")) === "Answer explanations.", "tour card 3 says Answer explanations.");
+  await page.click("#tourNext");
+  await page.waitForSelector("#home:not(.hidden)");
+  check((await page.textContent("#home small")) === "Free to play. Your video frames are not stored.", "home says video frames are not stored");
+  await page.screenshot({ path: `${OUT}02_home.png` });
+  await page.click("#home .btn");
+  await page.waitForSelector("#setup:not(.hidden)");
+  await setLabel("two");
+  await page.waitForFunction(() => !document.getElementById("startBtn").disabled, null, { timeout: 15000 });
+  await page.waitForFunction(() => document.getElementById("setupChip").textContent.includes("2"), null, { timeout: 5000 });
+  check(true, "setup shows the live finger count (I see 2)");
+  await page.fill("#nameInput", "Test Pilot");
+  await page.screenshot({ path: `${OUT}03_setup.png` });
+  await setLabel("none");
+  await page.click("#startBtn");
+  await page.waitForSelector("#countdown:not(.hidden)");
+  await page.screenshot({ path: `${OUT}04_countdown.png` });
+
+  await page.waitForSelector("#countdown.hidden", { state: "attached", timeout: 15000 });
+  const pops = await page.evaluate(() => window.__cd.splice(0).join(""));
+  check(pops === "54321", `countdown shows each number once, in order (${pops})`);
+
+  const plan = ["switch", "right", "right", "wrong", "right", "none", "right", "right", "right", "right"];
+  let expected = 0;
+  for (let i = 0; i < 10; i++) {
+    await page.waitForFunction((n) => document.getElementById("qNum").textContent === String(n) && document.getElementById("preview").classList.contains("hidden") && document.getElementById("countdown").classList.contains("hidden") && document.getElementById("qText").textContent.length > 0, i + 1, { timeout: 20000 });
+    const text = await page.textContent("#qText");
+    const q = BANK.find((b) => b.prompt === text);
+    const shown = await page.$$eval("#options .txt", (els) => els.map((e) => e.textContent));
+    const rightAt = shown.indexOf(q.options[q.answer]);
+    const right = LABELS[rightAt + 1];
+    const wrong = LABELS[((rightAt + 1) % q.options.length) + 1];
+    const step = plan[i];
+    if (i === 1) {
+      const first = await grabbed(page);
+      await wait(700);
+      check(first !== (await grabbed(page)), "frames sent during a question are fresh camera frames");
+    }
+    if (step === "switch") {
+      await setLabel(wrong);
+      await page.waitForSelector("#options .opt.sel");
+      await page.screenshot({ path: `${OUT}05_question_selected.png` });
+      await wait(1200);
+      await setLabel(right);
+    } else if (step === "right") await setLabel(right);
+    else if (step === "wrong") await setLabel(wrong);
+    else await setLabel("none");
+    if (step === "switch" || step === "right") expected++;
+    await page.waitForSelector("#preview:not(.hidden)", { timeout: 12000 });
+    const sel = await page.$$eval("#options .opt", (els) => els.findIndex((e) => e.classList.contains("right")));
+    check(sel === rightAt, `Q${i + 1} (${step}): preview marks option ${sel + 1} as right`);
+    const title = await page.textContent("#pvTitle");
+    const want = step === "none" ? "No answer seen." : step === "wrong" ? "Memory made." : "Sharp thinking!";
+    check(title.startsWith(want), `Q${i + 1}: preview says "${title.trim()}"`);
+    if (i === 0) await page.screenshot({ path: `${OUT}06_preview_right.png` });
+    if (step === "wrong") await page.screenshot({ path: `${OUT}07_preview_wrong.png` });
+    await setLabel("none");
+  }
+  await page.waitForSelector("#results:not(.hidden)", { timeout: 20000 });
+  const score = await page.textContent("#rCorrect");
+  check(score === String(expected), `results show ${score}/10, expected ${expected}/10`);
+  await page.screenshot({ path: `${OUT}08_results.png`, fullPage: true });
+  await wait(500);
+  const s = await (await fetch(`${mock.http}/mock/state`)).json();
+  check(s.maxOpen <= 1, `at most one gateway socket open at a time (max ${s.maxOpen})`);
+  check(s.open === 0, `socket closed after the game (open ${s.open})`);
+  check(s.inflightViolations === 0, `one frame in flight at a time (violations ${s.inflightViolations})`);
+  check(s.creates.every((c) => c.model === "google/gemma4-26b-a4b-it" && c.detail === "auto"), "sessions use Gemma 4 26B at detail auto");
+  console.log(`     reads sent during setup and game: ${s.reads}`);
+  await page.click("#results a[href='#/leaderboard']");
+  await page.waitForSelector("#boardBody tr.you");
+  check(await page.isHidden("#pager"), "leaderboard hides Previous and Next when one page holds every score");
+  const me = await page.textContent("#meLine");
+  check(me.includes(`${expected}/10`), `leaderboard shows your best: "${me}"`);
+  await page.screenshot({ path: `${OUT}09_leaderboard.png`, fullPage: true });
+  check((await page.getAttribute("#results .btn", "href")) === "#/play", "Play again starts a game directly");
+  await page.click("#board a[href='#/progress']");
+  await page.waitForSelector("#pBody:not(.hidden)");
+  const stats = await page.$$eval("#progress .stats b", (els) => els.map((e) => e.textContent).join(" "));
+  check(stats.startsWith(`1 ${expected}/10 ${expected * 10}% 1`), `progress shows sprints, best, accuracy and streak (${stats})`);
+  const standing = await page.textContent("#pStanding");
+  check(/ranks #\d+ of \d+ results? from \d+ players?\. Top \d+%/.test(standing), `progress shows where you stand: "${standing}"`);
+  check((await page.$$("#pList li")).length === 1 && (await page.textContent("#pName")) === "Playing as Test Pilot", "progress lists the sprint under your name");
+  await page.screenshot({ path: `${OUT}11_progress.png`, fullPage: true });
+  await page.click("#menuBtn");
+  await page.click("#menuList a[href='#/leaderboard']");
+  await page.waitForSelector("#board:not(.hidden)");
+  await page.click("#board a[href='#/']");
+  await page.waitForSelector("#home:not(.hidden)");
+  await setLabel("none");
+  await page.click("#home .btn");
+  await page.waitForSelector("#countdown:not(.hidden)", { timeout: 15000 });
+  check(await page.isHidden("#setup"), "after the first game, play skips the name and how-to screen");
+  await page.waitForFunction(() => document.getElementById("cdNum").textContent === "3", null, { timeout: 15000 });
+  await page.screenshot({ path: `${OUT}10_play_again_countdown.png` });
+  await page.waitForFunction(() => document.getElementById("countdown").classList.contains("hidden") && document.getElementById("qText").textContent.length > 0, null, { timeout: 15000 });
+  const again = await page.evaluate(() => window.__cd.splice(0).join(""));
+  check(again === "54321", `second game starts with the same clean countdown (${again})`);
+  check((await page.evaluate(() => localStorage.getItem("snaq-live:name"))) === "Test Pilot", "the name is kept for the next game");
+  check(secrets.length === 0, `no key or secret reaches the browser ${secrets.join(" | ")}`);
+  check(errors.length === 0, `no page errors ${errors.join(" | ")}`);
+} catch (e) {
+  check(false, `e2e crashed: ${e.message}`);
+  console.log(devLog.slice(-2000));
+} finally {
+  await browser?.close();
+  try {
+    process.kill(-dev.pid);
+  } catch {}
+  await Promise.race([mock.close(), wait(2000)]);
+  writeFileSync(".dev.vars", "");
+  process.exit(process.exitCode ?? 0);
+}

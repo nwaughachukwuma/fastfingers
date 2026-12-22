@@ -1,0 +1,16 @@
+name = "gw-fastfingers"
+pages_build_output_dir = "public"
+compatibility_date = "2026-12-01"
+
+[vars]
+SYSTEMONE_MODEL = "google/gemma4-26b-a4b-it"
+SESSIONS_PER_IP_HOUR = "30"
+SESSIONS_PER_DAY = "5000"
+GAMES_PER_IP_HOUR = "60"
+SECRET_SECONDS = "900"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gw-fastfingers"
+database_id = "b37fe3d7-4e2a-4388-acdf-0ed05998734f"
+migrations_dir = "migrations"

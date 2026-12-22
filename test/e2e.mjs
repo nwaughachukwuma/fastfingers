@@ -37,6 +37,22 @@ const grabbed = (page) =>
     for (let i = 0; i < d.length; i += 97) h = (h * 31 + d[i]) | 0;
     return h;
   });
+const mockState = async () => (await fetch(`${mock.http}/mock/state`)).json();
+const inkBox = (page, id) =>
+  page.evaluate((id) => {
+    const c = document.getElementById(id);
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+    for (let y = 0; y < c.height; y++)
+      for (let x = 0; x < c.width; x++)
+        if (d[(y * c.width + x) * 4 + 3] > 40) {
+          x0 = Math.min(x0, x / c.width);
+          x1 = Math.max(x1, (x + 1) / c.width);
+          y0 = Math.min(y0, y / c.height);
+          y1 = Math.max(y1, (y + 1) / c.height);
+        }
+    return [x0, y0, x1, y1];
+  }, id);
 const inked = (page, id) =>
   page.evaluate((id) => {
     const c = document.getElementById(id);
@@ -112,7 +128,19 @@ try {
   await page.waitForFunction(() => !document.getElementById("startBtn").disabled, null, { timeout: 15000 });
   await page.waitForFunction(() => document.getElementById("setupChip").textContent.includes("2"), null, { timeout: 5000 });
   check(true, "setup shows the live finger count (I see 2)");
-  check(await drawn(page, "handsSetup"), "setup draws the tracked hand over the camera");
+  check(await drawn(page, "handsSetup"), "setup highlights the hand over the camera");
+  const box = await inkBox(page, "handsSetup");
+  const want = [0.4, 0.25, 0.6, 0.65];
+  check(box.every((v, i) => Math.abs(v - want[i]) < 0.03), `the highlight covers the hand and leaves out a weak mask (${box.map((v) => v.toFixed(2)).join(", ")})`);
+  await fetch(`${mock.http}/mock/stall`, { method: "POST" });
+  for (let i = 0; i < 40 && !(await mockState()).hands.stalls; i++) await page.waitForTimeout(50);
+  let lit = 0;
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(100);
+    lit += (await inked(page, "handsSetup")) > 0;
+  }
+  const stalled = (await mockState()).hands;
+  check(stalled.stalls === 1 && lit === 20 && stalled.busyDrops === 0, `the highlight stays on while one frame is slow to return (on in ${lit} of 20 samples, ${stalled.busyDrops} busy drops)`);
   await page.fill("#nameInput", "Test Pilot");
   await page.screenshot({ path: `${OUT}03_setup.png` });
   await setLabel("none");
@@ -139,7 +167,7 @@ try {
       const first = await grabbed(page);
       await wait(700);
       check(first !== (await grabbed(page)), "frames sent during a question are fresh camera frames");
-      check(await drawn(page, "handsPip"), "the tracked hand is drawn over the small camera view during a question");
+      check(await drawn(page, "handsPip"), "the hand is highlighted on the small camera view during a question");
     }
     if (step === "switch") {
       await setLabel(wrong);
@@ -171,10 +199,10 @@ try {
   check(s.open === 0, `socket closed after the game (open ${s.open})`);
   check(s.inflightViolations === 0, `one frame in flight at a time (violations ${s.inflightViolations})`);
   check(s.creates.length > 0 && s.creates.every((c) => c.model === "google/gemma4-26b-a4b-it" && c.detail === "auto"), "answers are read by Gemma 4 26B at detail auto");
-  check(s.hands.creates.length > 0 && s.hands.creates.every((c) => c.model === "geopavlakos/hamer" && c.method === "pose"), "hand tracking runs on HaMeR pose");
+  check(s.hands.creates.length > 0 && s.hands.creates.every((c) => c.model === "facebook/sam3.1" && c.method === "segment" && c.method_params.prompt === "hand"), "hand tracking runs on SAM 3.1 with the prompt hand");
   check(s.hands.maxOpen <= 1 && s.hands.open === 0, `one hand tracking socket per game, closed at the end (max ${s.hands.maxOpen}, open ${s.hands.open})`);
   check(s.hands.rateDrops === 0, `hand tracking frames stay under the session rate (${s.hands.reads} reads, ${s.hands.rateDrops} rate drops)`);
-  check((await inked(page, "handsPip")) === 0, "the hand drawing is cleared after the game");
+  check((await inked(page, "handsPip")) === 0, "the hand highlight is cleared after the game");
   console.log(`     reads sent during setup and game: ${s.reads}`);
   await page.click("#results a[href='#/leaderboard']");
   await page.waitForSelector("#boardBody tr.you");

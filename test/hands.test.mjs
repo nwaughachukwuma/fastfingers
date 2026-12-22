@@ -1,41 +1,42 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handShapes, coverMap, handsCreate } from "../public/hands.js";
-import { fakeHand, handsContent } from "./mock-gateway.mjs";
+import { inflateSync } from "node:zlib";
+import { handsCreate, handIds, tintMask, coverRect, HAND_TINT } from "../public/hands.js";
+import { handsContent, labelMapPng } from "./mock-gateway.mjs";
 
-const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
-
-test("the hands session asks HaMeR for hand pose on the frames socket", () => {
-  assert.deepEqual(handsCreate(), { type: "session.create", version: "v1alpha", model: "geopavlakos/hamer", method: "pose" });
+test("the hands session asks SAM 3.1 to segment hands on the frames socket", () => {
+  assert.deepEqual(handsCreate(), { type: "session.create", version: "v1alpha", model: "facebook/sam3.1", method: "segment", method_params: { prompt: "hand" }, max_inflight: 3 });
 });
 
-test("handShapes turns one hand into 20 bones and 5 fingertips", () => {
-  const content = handsContent("three");
-  const [hand] = handShapes(content);
-  assert.equal(hand.lines.length, 20);
-  assert.equal(hand.tips.length, 5);
-  const xy = content.items[0].kpts_xy;
-  const at = (name) => xy[content.kpts_labels.indexOf(name)];
-  assert.deepEqual(hand.lines[0], [at("wrist"), at("thumb_mcp")]);
-  assert.deepEqual(hand.lines[7], [at("index_dip"), at("index_tip")]);
-  assert.deepEqual(hand.tips[4], at("pinky_tip"));
+test("handIds keeps confident hands and drops weak or missing ones", () => {
+  assert.deepEqual([...handIds(handsContent("two"))], [1]);
+  assert.equal(handIds(handsContent("nohand")).size, 0);
+  assert.equal(handIds(null).size, 0);
 });
 
-test("handShapes draws every confident hand and skips weak or broken ones", () => {
-  const labels = handsContent("one").kpts_labels;
-  const shapes = handShapes({ items: [fakeHand(2), fakeHand(5, { score: 0.2 }), fakeHand(1, { y: 0.6 }), { score: 0.9, kpts_xy: [[0.1, 0.1]] }], kpts_labels: labels });
-  assert.equal(shapes.length, 2);
-  assert.deepEqual(handShapes({ object: "img.pose.hands3d", items: [] }), []);
-  assert.deepEqual(handShapes(null), []);
+test("tintMask colours the pixels of kept hands and clears the rest", () => {
+  const rgba = new Uint8ClampedArray([0, 0, 0, 255, 1, 1, 1, 255, 2, 2, 2, 255, 1, 1, 1, 255]);
+  assert.equal(tintMask(rgba, new Set([1])), 2);
+  assert.deepEqual([...rgba.slice(0, 4)], [0, 0, 0, 0]);
+  assert.deepEqual([...rgba.slice(4, 8)], HAND_TINT);
+  assert.equal(rgba[11], 0);
+  assert.deepEqual([...rgba.slice(12, 16)], HAND_TINT);
+  assert.equal(tintMask(new Uint8ClampedArray([3, 3, 3, 255]), new Set([1])), 0);
 });
 
-test("coverMap places frame points on a box the way object-fit: cover does", () => {
-  const wide = coverMap(640, 480, 400, 300);
-  assert.deepEqual(wide([0.5, 0.5]), [200, 150]);
-  assert.deepEqual(wide([0, 0]), [0, 0]);
-  const tall = coverMap(640, 480, 300, 300);
-  const [x, y] = tall([0, 1]);
-  near(x, -50);
-  near(y, 300);
-  near(tall([0.5, 0.5])[0], 150);
+test("coverRect places the mask on a box the way object-fit: cover does", () => {
+  assert.deepEqual(coverRect(640, 480, 400, 300), [0, 0, 400, 300]);
+  assert.deepEqual(coverRect(640, 480, 300, 300), [-50, 0, 400, 300]);
+  assert.deepEqual(coverRect(480, 640, 400, 300), [0, -116.66666666666669, 400, 533.3333333333334]);
+});
+
+test("the mock label map is a valid 8-bit greyscale PNG with instance ids as pixel values", () => {
+  const png = labelMapPng(4, 2, (x, y) => (y === 1 && x < 2 ? 1 : 0));
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal(png.readUInt32BE(16), 4);
+  assert.equal(png.readUInt32BE(20), 2);
+  assert.equal(png[24], 8);
+  assert.equal(png[25], 0);
+  const idat = png.subarray(41, 41 + png.readUInt32BE(33));
+  assert.deepEqual([...inflateSync(idat)], [0, 0, 0, 0, 0, 0, 1, 1, 0, 0]);
 });

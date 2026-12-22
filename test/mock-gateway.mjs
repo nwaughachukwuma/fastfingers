@@ -1,32 +1,56 @@
 import { WebSocketServer } from "ws";
 import { createServer } from "node:http";
+import { deflateSync } from "node:zlib";
 
 const SYSTEMONE_FIELDS = new Set(["type", "model", "questions", "state", "detail", "steps", "samples", "reasoning_effort", "window", "stride", "max_inflight"]);
 
 const FRAMES_FIELDS = new Set(["type", "version", "model", "method", "method_params", "prompt", "response_format", "max_tokens", "max_inflight"]);
-const HAND_LABELS = ["wrist", ...["thumb", "index", "middle", "ring", "pinky"].flatMap((f) => ["mcp", "pip", "dip", "tip"].map((j) => `${f}_${j}`))];
-const MCP = { index: [-0.03, 0.09, 0], middle: [-0.01, 0.095, 0], ring: [0.01, 0.09, 0], pinky: [0.03, 0.08, 0] };
-const add = (a, b) => a.map((v, i) => v + b[i]);
+const crcOf = (buf) => {
+  let c = ~0;
+  for (const b of buf) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+};
+const chunk = (type, data) => {
+  const body = Buffer.concat([Buffer.from(type), data]);
+  const out = Buffer.alloc(body.length + 8);
+  out.writeUInt32BE(data.length, 0);
+  body.copy(out, 4);
+  out.writeUInt32BE(crcOf(body), body.length + 4);
+  return out;
+};
 
-export function fakeHand(raised, { thumb = raised >= 5, y = 0.2, score = 0.95 } = {}) {
-  const up = Math.min(4, raised - (thumb && raised < 5 ? 1 : 0));
-  const xyz = [[0, 0, 0]];
-  xyz.push([-0.04, 0.03, 0], [-0.065, 0.04, 0], [-0.085, 0.05, 0], thumb ? [-0.105, 0.06, 0] : [-0.02, 0.07, 0.02]);
-  Object.values(MCP).forEach((m, i) => {
-    const bends = i < up ? [[0, 0.04, 0], [0, 0.065, 0], [0, 0.085, 0]] : [[0, 0.035, 0.01], [0, 0.03, 0.035], [0, 0.005, 0.03]];
-    xyz.push(m, ...bends.map((b) => add(m, b)));
-  });
-  return { bbox_xywh: [0.45, y, 0.1, 0.2], side: "right", score, kpts_xyz: xyz, kpts_xy: xyz.map(([x, v]) => [0.5 + x, y + 0.2 - v]) };
+export function labelMapPng(width, height, at) {
+  const raw = Buffer.alloc((width + 1) * height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) raw[y * (width + 1) + 1 + x] = at(x, y);
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head[8] = 8;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
+export const HAND_BOX = [0.4, 0.25, 0.2, 0.4];
+const inBox = (x, y, w, h, [bx, by, bw, bh]) => x >= bx * w && x < (bx + bw) * w && y >= by * h && y < (by + bh) * h;
+const WEAK_BOX = [0.05, 0.05, 0.1, 0.1];
+const MASK = `data:image/png;base64,${labelMapPng(64, 48, (x, y) => (inBox(x, y, 64, 48, HAND_BOX) ? 1 : inBox(x, y, 64, 48, WEAK_BOX) ? 2 : 0)).toString("base64")}`;
+
 export function handsContent(label) {
-  const count = ["none", "one", "two", "three", "four", "five"].indexOf(label);
-  if (count < 0) return { object: "img.pose.hands3d", items: [] };
-  return { object: "img.pose.hands3d", items: [fakeHand(count)], kpts_labels: HAND_LABELS, params_model: "mano", units: "m" };
+  if (label === "nohand") return { object: "img.segment.masks", items: [], mask: { format: "png", height: 48, width: 64, data: `data:image/png;base64,${labelMapPng(64, 48, () => 0).toString("base64")}` } };
+  return {
+    object: "img.segment.masks",
+    items: [
+      { bbox_xywh: HAND_BOX, label: "hand", score: 0.93, area: 0.08, instance_id: 1 },
+      { bbox_xywh: WEAK_BOX, label: "hand", score: 0.41, area: 0.01, instance_id: 2 },
+    ],
+    mask: { format: "png", height: 48, width: 64, data: MASK },
+  };
 }
 
 export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) {
-  const state = { label: "none", reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], inflightViolations: 0, redirect: false, redirects: 0, hands: { reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], rateDrops: 0, provisioning: false } };
+  const state = { label: "none", reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], inflightViolations: 0, redirect: false, redirects: 0, hands: { reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], rateDrops: 0, provisioning: false, stall: false, stalls: 0, busyDrops: 0 } };
   const server = createServer((req, res) => {
     if (req.method === "POST" && req.url === "/v1/ws/client_secrets") {
       const ok = req.headers.authorization === `Bearer ${key}`;
@@ -42,6 +66,11 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
       state.redirect = req.url.endsWith("/on");
       res.writeHead(200).end("ok");
       return;
+    }
+    if (req.method === "POST" && req.url === "/mock/stall") {
+      state.hands.stall = true;
+      res.writeHead(204);
+      return res.end();
     }
     if (req.method === "POST" && req.url.startsWith("/mock/provisioning/")) {
       state.hands.provisioning = req.url.endsWith("/on");
@@ -83,8 +112,12 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
         if (data[0] !== 0xff || data[1] !== 0xd8) return ws.send(JSON.stringify({ type: "error", error_type: "invalid_request_error", message: "not a jpeg", frame }));
         inflight++;
         if (inflight > (created.max_inflight ?? 1)) {
-          state.inflightViolations++;
           inflight--;
+          if (hands) {
+            state.hands.busyDrops++;
+            return ws.send(JSON.stringify({ type: "frame.dropped", frame, inflight: inflight, reason: "busy" }));
+          }
+          state.inflightViolations++;
           return ws.send(JSON.stringify({ type: "frame.dropped", frame }));
         }
         if (hands) {
@@ -95,11 +128,16 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
             return ws.send(JSON.stringify({ type: "frame.dropped", frame, inflight: 1, reason: "rate" }));
           }
           lastRead = now;
+          const slow = state.hands.stall;
+          if (slow) {
+            state.hands.stall = false;
+            state.hands.stalls++;
+          }
           return setTimeout(() => {
             inflight--;
             state.hands.reads++;
             if (ws.readyState === 1) ws.send(JSON.stringify({ type: "realtime.delta.v1alpha", session_id: "mock", item_id: state.hands.reads, frame_id: frame - 1, frame_ts: 0, latency_ms: 15, content: handsContent(state.label) }));
-          }, 15);
+          }, slow ? 4000 : 15);
         }
         setTimeout(() => {
           inflight--;
@@ -114,18 +152,18 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
       const ev = JSON.parse(String(data));
       if (!created && hands) {
         const unknown = Object.keys(ev).filter((k) => !FRAMES_FIELDS.has(k));
-        if (ev.type !== "session.create" || unknown.length || ev.model !== "geopavlakos/hamer" || ev.method !== "pose") {
+        if (ev.type !== "session.create" || unknown.length || ev.model !== "facebook/sam3.1" || ev.method !== "segment" || ev.method_params?.prompt !== "hand") {
           ws.send(JSON.stringify({ type: "error", error_type: "invalid_request_error", message: `bad session.create ${unknown}`, frame: null }));
           return ws.close(1008);
         }
         if (state.hands.provisioning) {
-          ws.send(JSON.stringify({ type: "error", error_type: "model_provisioning_error", message: "geopavlakos/hamer is starting up. Retry in about 240 s.", frame: null, retry_after: 240 }));
+          ws.send(JSON.stringify({ type: "error", error_type: "model_provisioning_error", message: "facebook/sam3.1 is starting up. Retry in about 240 s.", frame: null, retry_after: 240 }));
           return ws.close(1013);
         }
         created = ev;
         state.hands.sessions++;
         state.hands.creates.push(ev);
-        return ws.send(JSON.stringify({ type: "session.created", session_id: `hands_${state.hands.sessions}`, model: ev.model, method: ev.method, max_fps: 10, max_inflight: 1, max_frame_bytes: 2097152, max_cost: 5, expires_in: 600 }));
+        return ws.send(JSON.stringify({ type: "session.created", session_id: `hands_${state.hands.sessions}`, model: ev.model, method: ev.method, max_fps: 10, max_inflight: ev.max_inflight ?? 1, max_frame_bytes: 2097152, max_cost: 5, expires_in: 600 }));
       }
       if (!created) {
         const unknown = Object.keys(ev).filter((k) => !SYSTEMONE_FIELDS.has(k));

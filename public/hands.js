@@ -1,39 +1,34 @@
-export const HANDS_MODEL = "geopavlakos/hamer";
+export const HANDS_MODEL = "facebook/sam3.1";
+export const HANDS_PROMPT = "hand";
 export const HAND_FRAME_WIDTH = 480;
-
-const FINGERS = ["thumb", "index", "middle", "ring", "pinky"];
-const JOINTS = ["mcp", "pip", "dip", "tip"];
-const MIN_SCORE = 0.5;
+export const HAND_INFLIGHT = 3;
+export const HAND_TINT = [72, 224, 176, 140];
 
 export function handsCreate(model = HANDS_MODEL) {
-  return { type: "session.create", version: "v1alpha", model, method: "pose" };
+  return { type: "session.create", version: "v1alpha", model, method: "segment", method_params: { prompt: HANDS_PROMPT }, max_inflight: HAND_INFLIGHT };
 }
 
-export function handShapes(content) {
-  const labels = content?.kpts_labels;
-  if (!Array.isArray(labels)) return [];
-  const shapes = [];
-  for (const hand of content.items || []) {
-    if ((hand.score ?? 1) < MIN_SCORE || !Array.isArray(hand.kpts_xy)) continue;
-    const at = (name) => hand.kpts_xy[labels.indexOf(name)];
-    const wrist = at("wrist");
-    if (!wrist) continue;
-    const lines = [];
-    const tips = [];
-    for (const f of FINGERS) {
-      const chain = [wrist, ...JOINTS.map((j) => at(`${f}_${j}`))];
-      if (chain.some((p) => !p)) continue;
-      for (let i = 0; i + 1 < chain.length; i++) lines.push([chain[i], chain[i + 1]]);
-      tips.push(chain[4]);
-    }
-    if (lines.length) shapes.push({ side: hand.side, lines, tips });
+export const MIN_HAND_SCORE = 0.5;
+
+export function handIds(content) {
+  return new Set((content?.items || []).filter((h) => h.score >= MIN_HAND_SCORE).map((h) => h.instance_id));
+}
+
+export function tintMask(rgba, ids, tint = HAND_TINT) {
+  let hit = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (ids.has(rgba[i])) {
+      rgba[i] = tint[0];
+      rgba[i + 1] = tint[1];
+      rgba[i + 2] = tint[2];
+      rgba[i + 3] = tint[3];
+      hit++;
+    } else rgba[i + 3] = 0;
   }
-  return shapes;
+  return hit;
 }
 
-export function coverMap(frameW, frameH, boxW, boxH) {
+export function coverRect(frameW, frameH, boxW, boxH) {
   const scale = Math.max(boxW / frameW, boxH / frameH);
-  const dx = (boxW - frameW * scale) / 2;
-  const dy = (boxH - frameH * scale) / 2;
-  return ([x, y]) => [dx + x * frameW * scale, dy + y * frameH * scale];
+  return [(boxW - frameW * scale) / 2, (boxH - frameH * scale) / 2, frameW * scale, frameH * scale];
 }

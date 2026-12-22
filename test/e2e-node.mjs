@@ -4,7 +4,7 @@ import { startMock } from "./mock-gateway.mjs";
 import { BANK } from "../lib/bank.js";
 import { GatewaySession } from "../public/gateway.js";
 import { readCount, AnswerTracker, LABELS } from "../public/fingers.js";
-import { handShapes } from "../public/hands.js";
+import { handIds } from "../public/hands.js";
 
 const PORT = 8789;
 const SITE = `http://127.0.0.1:${PORT}`;
@@ -184,12 +184,12 @@ try {
   await setLabel("three");
   const hands = await probe(HANDS);
   const made = mock.state.hands.creates.at(-1);
-  check(hands.live && handShapes(hands.read?.content).length === 1 && made?.model === "geopavlakos/hamer" && made.method === "pose" && made.version === "v1alpha", "hand tracking opens HaMeR pose on the Realtime socket and returns hand joints");
+  check(hands.live && handIds(hands.read?.content).size === 1 && hands.read.content.mask.data.startsWith("data:image/png;base64,") && made?.model === "facebook/sam3.1" && made.method === "segment" && made.method_params.prompt === "hand" && made.version === "v1alpha", "hand tracking opens SAM 3.1 on the Realtime socket and returns a hand mask");
   check(!hands.events.some((e) => e.includes("ek_") || e.includes("vlm_test_key")), "no key or secret in hand tracking events");
   await fetch(`${mock.http}/mock/provisioning/on`, { method: "POST" });
   const cold = await probe(HANDS);
   await fetch(`${mock.http}/mock/provisioning/off`, { method: "POST" });
-  check(!cold.live && cold.events.some((e) => e.includes("model_provisioning_error")), "a HaMeR cold start closes hand tracking only");
+  check(!cold.live && cold.events.some((e) => e.includes("model_provisioning_error")), "a SAM 3.1 cold start closes hand tracking only");
   const handsThird = await probe(HANDS);
   const handsLimited = await probe(HANDS);
   check(handsThird.live && !handsLimited.live && handsLimited.events.some((e) => e.includes("reader.refused")), "hand tracking has its own per-IP limit");

@@ -32,15 +32,16 @@ Live: https://gw-fastfingers.pages.dev
 - Model: `google/gemma4-26b-a4b-it` (set `SYSTEMONE_MODEL`). See Accuracy for why it is not DiffusionGemma.
 - EmbeddingGemma 2 is not used. It cannot make a count more accurate; it only skipped unchanged frames in Live Reactions.
 
-## Hand tracking
+## Hand highlight
 
-HaMeR draws the skeleton of each hand over the camera view. It does not read answers: Gemma 4 does that.
+SAM 3.1 finds the hands in each camera frame, and the page tints them. It does not read answers: Gemma 4 does that.
 
-- One HaMeR session per game on the Realtime API socket `WS /v1/ws`, model `geopavlakos/hamer` (set `HANDS_MODEL`), method `pose`. The server opens it through `WS /api/hands`.
-- The page sends one 480 px JPEG at a time, at up to the `max_fps` of the session, and draws the 2D joints of each hand with a detection score of 0.5 or more.
-- HaMeR needs a person in the frame to find a hand.
-- The game does not depend on it. When HaMeR is busy, starting up or refused, the page shows no skeleton and the game continues.
-- Hand tracking has its own per-IP and per-day limits, with the same values as the reader. It does not use up reader plays.
+- One SAM 3.1 session per game on the Realtime API socket `WS /v1/ws`, model `facebook/sam3.1` (set `HANDS_MODEL`), method `segment`, prompt `hand`. The server opens it through `WS /api/hands`.
+- The page sends 480 px JPEG frames, at up to the `max_fps` of the session. Each reply has one PNG label map. The page tints the pixels of each hand with a score of 0.5 or more.
+- The page sends one frame at a time. When a frame is slow to return (more than 250 ms), the page sends the next frames in parallel, up to the `max_inflight` of the session, and draws only the newest reply.
+- The highlight goes off 500 ms after the last reply that has a hand.
+- The game does not depend on it. When SAM 3.1 is busy, starting up or refused, the page shows no highlight and the game continues.
+- The highlight has its own per-IP and per-day limits, with the same values as the reader. It does not use up reader plays.
 
 ## Free play and abuse limits
 
@@ -54,7 +55,7 @@ HaMeR draws the skeleton of each hand over the camera view. It does not read ans
 | Route | Use |
 |---|---|
 | `WS /api/reader` | Finger reader. Send JPEG frames, receive `decision` events. A refused socket gets `reader.refused` with a reason. |
-| `WS /api/hands` | Hand tracking. Send JPEG frames, receive `realtime.delta.v1alpha` items with the joints of each hand. |
+| `WS /api/hands` | Hand highlight. Send JPEG frames, receive `realtime.delta.v1alpha` items with a mask of the hands. |
 | `POST /api/game/start` | `{playerId, name}` → `gameId`, 10 questions without answers, timing. |
 | `POST /api/game/answer` | `{gameId, index, choice, ms}` → `correct, answer, why`. |
 | `POST /api/game/finish` | `{gameId}` → `correct, total, avgMs, rank`. |
@@ -65,7 +66,7 @@ HaMeR draws the skeleton of each hand over the camera view. It does not read ans
 
 ```bash
 npm install
-npm test                         # 15 unit tests
+npm test                         # 16 unit tests
 npm run db:local                 # create the local D1 tables
 node test/e2e-node.mjs           # full 10-question game on a mock gateway 
 npx playwright install chromium && PLAYWRIGHT_PATH=$(npm root -g)/playwright node test/e2e.mjs   # same game in Chromium with a fake camera, saves screenshots to test/out/

@@ -141,6 +141,27 @@ try {
   }
   const stalled = (await mockState()).hands;
   check(stalled.stalls === 1 && lit === 20 && stalled.busyDrops === 0, `the highlight stays on while one frame is slow to return (on in ${lit} of 20 samples, ${stalled.busyDrops} busy drops)`);
+  await fetch(`${mock.http}/mock/moving/on`, { method: "POST" });
+  await page.waitForTimeout(1000);
+  const drift = await page.evaluate(async () => {
+    const c = document.getElementById("handsSetup");
+    const g = c.getContext("2d", { willReadFrequently: true });
+    const off = [];
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const truth = 0.5 + 0.25 * Math.sin((2 * Math.PI * Date.now()) / 2500);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let sum = 0;
+      let n = 0;
+      for (let y = 0; y < c.height; y += 4) for (let x = 0; x < c.width; x += 4) if (d[(y * c.width + x) * 4 + 3] > 40) (sum += x), n++;
+      if (n) off.push(Math.abs(sum / n / c.width - truth));
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return { seen: off.length, mean: off.reduce((a, b) => a + b, 0) / (off.length || 1) };
+  });
+  await fetch(`${mock.http}/mock/moving/off`, { method: "POST" });
+  check(drift.seen >= 55 && drift.mean < 0.03, `the highlight stays on a moving hand (${(drift.mean * 100).toFixed(1)}% of the frame width behind on average, ${drift.seen} of 60 samples lit)`);
+  await page.waitForTimeout(400);
   await page.fill("#nameInput", "Test Pilot");
   await page.screenshot({ path: `${OUT}03_setup.png` });
   await setLabel("none");

@@ -37,8 +37,9 @@ Live: https://gw-fastfingers.pages.dev
 SAM 3.1 finds the hands in each camera frame, and the page tints them. It does not read answers: Gemma 4 does that.
 
 - One SAM 3.1 session per game on the Realtime API socket `WS /v1/ws`, model `facebook/sam3.1` (set `HANDS_MODEL`), method `segment`, prompt `hand`. The server opens it through `WS /api/hands`.
-- The page sends 480 px JPEG frames, at up to the `max_fps` of the session. Each reply has one PNG label map. The page tints the pixels of each hand with a score of 0.5 or more.
-- The page sends one frame at a time. When a frame is slow to return (more than 250 ms), the page sends the next frames in parallel, up to the `max_inflight` of the session, and draws only the newest reply.
+- The page sends 640 px JPEG frames on a timer, at the `max_fps` of the session (10 for SAM 3.1). It does not wait for replies. Up to `max_inflight` frames (3) can be in flight, thus one slow frame does not stop the highlight. The page uses only the newest reply.
+- Each reply has one PNG label map and one box for each hand. The page tints the pixels of each hand with a score of 0.5 or more.
+- A mask is approximately 150 ms old when it shows. To hide that, the page measures the speed of each hand from its last two boxes and moves the mask along that speed on each screen refresh. It moves the mask 70% of the way, for at most 300 ms, to keep overshoot small when the hand stops.
 - The highlight goes off 500 ms after the last reply that has a hand.
 - The game does not depend on it. When SAM 3.1 is busy, starting up or refused, the page shows no highlight and the game continues.
 - The highlight has its own per-IP and per-day limits, with the same values as the reader. It does not use up reader plays.
@@ -66,7 +67,7 @@ SAM 3.1 finds the hands in each camera frame, and the page tints them. It does n
 
 ```bash
 npm install
-npm test                         # 16 unit tests
+npm test                         # 20 unit tests
 npm run db:local                 # create the local D1 tables
 node test/e2e-node.mjs           # full 10-question game on a mock gateway 
 npx playwright install chromium && PLAYWRIGHT_PATH=$(npm root -g)/playwright node test/e2e.mjs   # same game in Chromium with a fake camera, saves screenshots to test/out/

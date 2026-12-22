@@ -49,8 +49,20 @@ export function handsContent(label) {
   };
 }
 
+export const movingX = (ms) => 0.5 + 0.25 * Math.sin((2 * Math.PI * ms) / 2500);
+
+export function movingContent(ms) {
+  const box = [movingX(ms) - 0.1, 0.25, 0.2, 0.4];
+  const png = labelMapPng(160, 120, (x, y) => (inBox(x + 0.5, y + 0.5, 160, 120, box) ? 1 : 0));
+  return {
+    object: "img.segment.masks",
+    items: [{ bbox_xywh: box, label: "hand", score: 0.93, area: 0.08, instance_id: 1 }],
+    mask: { format: "png", height: 120, width: 160, data: `data:image/png;base64,${png.toString("base64")}` },
+  };
+}
+
 export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) {
-  const state = { label: "none", reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], inflightViolations: 0, redirect: false, redirects: 0, hands: { reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], rateDrops: 0, provisioning: false, stall: false, stalls: 0, busyDrops: 0 } };
+  const state = { label: "none", reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], inflightViolations: 0, redirect: false, redirects: 0, hands: { reads: 0, sessions: 0, open: 0, maxOpen: 0, creates: [], rateDrops: 0, provisioning: false, stall: false, stalls: 0, busyDrops: 0, moving: false } };
   const server = createServer((req, res) => {
     if (req.method === "POST" && req.url === "/v1/ws/client_secrets") {
       const ok = req.headers.authorization === `Bearer ${key}`;
@@ -66,6 +78,11 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
       state.redirect = req.url.endsWith("/on");
       res.writeHead(200).end("ok");
       return;
+    }
+    if (req.method === "POST" && req.url.startsWith("/mock/moving/")) {
+      state.hands.moving = req.url.endsWith("/on");
+      res.writeHead(204);
+      return res.end();
     }
     if (req.method === "POST" && req.url === "/mock/stall") {
       state.hands.stall = true;
@@ -133,11 +150,12 @@ export async function startMock({ key = "vlm_test_key", latencyMs = 120 } = {}) 
             state.hands.stall = false;
             state.hands.stalls++;
           }
+          const content = state.hands.moving ? movingContent(now) : handsContent(state.label);
           return setTimeout(() => {
             inflight--;
             state.hands.reads++;
-            if (ws.readyState === 1) ws.send(JSON.stringify({ type: "realtime.delta.v1alpha", session_id: "mock", item_id: state.hands.reads, frame_id: frame - 1, frame_ts: 0, latency_ms: 15, content: handsContent(state.label) }));
-          }, slow ? 4000 : 15);
+            if (ws.readyState === 1) ws.send(JSON.stringify({ type: "realtime.delta.v1alpha", session_id: "mock", item_id: state.hands.reads, frame_id: frame - 1, frame_ts: 0, latency_ms: 15, content }));
+          }, slow ? 4000 : state.hands.moving ? 120 : 15);
         }
         setTimeout(() => {
           inflight--;

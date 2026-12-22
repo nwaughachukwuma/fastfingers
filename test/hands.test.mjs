@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { inflateSync } from "node:zlib";
-import { handsCreate, handIds, tintMask, coverRect, HAND_TINT } from "../public/hands.js";
+import { handsCreate, handIds, handBoxes, handMotion, leadBox, tintMask, coverRect, HAND_TINT } from "../public/hands.js";
 import { handsContent, labelMapPng } from "./mock-gateway.mjs";
 
 test("the hands session asks SAM 3.1 to segment hands on the frames socket", () => {
@@ -39,4 +39,33 @@ test("the mock label map is a valid 8-bit greyscale PNG with instance ids as pix
   assert.equal(png[25], 0);
   const idat = png.subarray(41, 41 + png.readUInt32BE(33));
   assert.deepEqual([...inflateSync(idat)], [0, 0, 0, 0, 0, 0, 1, 1, 0, 0]);
+});
+
+test("handBoxes keeps the boxes of confident hands, at rest", () => {
+  assert.deepEqual(handBoxes(handsContent("two")), [{ x: 0.4, y: 0.25, w: 0.2, h: 0.4, vx: 0, vy: 0 }]);
+  assert.deepEqual(handBoxes(null), []);
+});
+
+test("handMotion gives each hand the speed of its nearest earlier box", () => {
+  const before = [{ x: 0.1, y: 0.2, w: 0.2, h: 0.2, vx: 0, vy: 0 }, { x: 0.7, y: 0.5, w: 0.2, h: 0.2, vx: 0, vy: 0 }];
+  const after = [{ x: 0.72, y: 0.5, w: 0.2, h: 0.2, vx: 0, vy: 0 }, { x: 0.15, y: 0.18, w: 0.2, h: 0.2, vx: 0, vy: 0 }];
+  const moved = handMotion(before, after, 0.1);
+  assert.ok(Math.abs(moved[0].vx - 0.2) < 1e-9 && Math.abs(moved[0].vy) < 1e-9);
+  assert.ok(Math.abs(moved[1].vx - 0.5) < 1e-9 && Math.abs(moved[1].vy + 0.2) < 1e-9);
+});
+
+test("handMotion leaves a new, far or still hand at rest", () => {
+  const before = [{ x: 0.1, y: 0.2, w: 0.2, h: 0.2, vx: 0, vy: 0 }];
+  assert.equal(handMotion([], before, 0.1)[0].vx, 0);
+  assert.equal(handMotion(before, [{ x: 0.6, y: 0.2, w: 0.2, h: 0.2, vx: 0, vy: 0 }], 0.1)[0].vx, 0);
+  assert.equal(handMotion(before, [{ x: 0.102, y: 0.2, w: 0.2, h: 0.2, vx: 0, vy: 0 }], 0.1)[0].vx, 0);
+  assert.equal(handMotion(before, [{ x: 0.3, y: 0.2, w: 0.2, h: 0.2, vx: 0, vy: 0 }], 0)[0].vx, 0);
+});
+
+test("leadBox moves a box 70% of the way along its speed, for at most 300 ms", () => {
+  const b = { x: 0.4, y: 0.3, w: 0.2, h: 0.2, vx: 0.5, vy: -0.2 };
+  assert.deepEqual(leadBox(b, 0), [0.4, 0.3, 0.2, 0.2]);
+  assert.deepEqual(leadBox(b, 200).map((v) => +v.toFixed(4)), [0.47, 0.272, 0.2, 0.2]);
+  assert.deepEqual(leadBox(b, 2000).map((v) => +v.toFixed(4)), [0.505, 0.258, 0.2, 0.2]);
+  assert.deepEqual(leadBox(b, -50), [0.4, 0.3, 0.2, 0.2]);
 });

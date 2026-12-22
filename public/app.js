@@ -1,6 +1,6 @@
 import { GatewaySession } from "./gateway.js";
 import { readCount, AnswerTracker } from "./fingers.js";
-import { tintMask, handIds, coverRect, HAND_FRAME_WIDTH } from "./hands.js";
+import { tintMask, handIds, handBoxes, handMotion, leadBox, coverRect, HAND_FRAME_WIDTH } from "./hands.js";
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -12,7 +12,6 @@ const READY_KEY = "snaq-live:ready";
 const BUSY = "The answer reader is busy. Try again in a moment.";
 const FRAME_TIMEOUT_MS = 3000;
 const HAND_STALE_MS = 500;
-const HAND_SLOW_MS = 250;
 const HAND_LOST_MS = 8000;
 const HAND_CANVASES = ["handsSetup", "handsPip"];
 const TOUR = [
@@ -29,7 +28,7 @@ const st = {
   handFlight: new Map(),
   handFrames: 0,
   handDrawn: -1,
-  handTimer: null,
+  handShown: null,
   refusal: "",
   note: "",
   active: false,
@@ -113,7 +112,7 @@ function clearHands() {
 
 const handMask = document.createElement("canvas");
 
-async function drawHands(content, s, frameId) {
+async function readHands(content, s, frameId, at) {
   const data = content?.mask?.data;
   const ids = handIds(content);
   if (!data || !ids.size) return;
@@ -132,24 +131,45 @@ async function drawHands(content, s, frameId) {
   const px = m.getImageData(0, 0, handMask.width, handMask.height);
   if (!tintMask(px.data, ids)) return;
   m.putImageData(px, 0, 0);
-  clearTimeout(st.handTimer);
-  st.handTimer = setTimeout(clearHands, HAND_STALE_MS);
-  for (const id of HAND_CANVASES) {
-    const c = $(id);
-    const box = c.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const w = Math.round(box.width * dpr);
-    const h = Math.round(box.height * dpr);
-    if (c.width !== w || c.height !== h) {
-      c.width = w;
-      c.height = h;
+  const last = st.handShown;
+  st.handShown = { boxes: handMotion(last?.boxes || [], handBoxes(content), last ? (at - last.at) / 1000 : 0), at, seen: performance.now() };
+}
+
+function paintHands(s) {
+  if (st.hands !== s) return;
+  const shown = st.handShown;
+  const now = performance.now();
+  if (shown && now - shown.seen > HAND_STALE_MS) {
+    st.handShown = null;
+    clearHands();
+  } else if (shown) {
+    const mw = handMask.width;
+    const mh = handMask.height;
+    for (const id of HAND_CANVASES) {
+      const c = $(id);
+      const box = c.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.round(box.width * dpr);
+      const h = Math.round(box.height * dpr);
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+      if (!w || !h) continue;
+      const g = c.getContext("2d");
+      g.clearRect(0, 0, w, h);
+      const [ox, oy, sw, sh] = coverRect(mw, mh, w, h);
+      for (const b of shown.boxes) {
+        const [x, y] = leadBox(b, now - shown.at);
+        const sx = Math.max(0, Math.floor(b.x * mw) - 1);
+        const sy = Math.max(0, Math.floor(b.y * mh) - 1);
+        const sx2 = Math.min(mw, Math.ceil((b.x + b.w) * mw) + 1);
+        const sy2 = Math.min(mh, Math.ceil((b.y + b.h) * mh) + 1);
+        g.drawImage(handMask, sx, sy, sx2 - sx, sy2 - sy, ox + (sx / mw + x - b.x) * sw, oy + (sy / mh + y - b.y) * sh, ((sx2 - sx) / mw) * sw, ((sy2 - sy) / mh) * sh);
+      }
     }
-    const g = c.getContext("2d");
-    g.clearRect(0, 0, w, h);
-    if (!w || !h) continue;
-    g.imageSmoothingEnabled = true;
-    g.drawImage(handMask, ...coverRect(handMask.width, handMask.height, w, h));
   }
+  requestAnimationFrame(() => paintHands(s));
 }
 
 function openHands() {
@@ -160,10 +180,11 @@ function openHands() {
     onEvent: (ev) => {
       if (st.hands !== s) return;
       if (ev.type === "realtime.delta.v1alpha") {
+        const at = st.handFlight.get(ev.frame_id + 1) ?? performance.now();
         st.handFlight.delete(ev.frame_id + 1);
         if (ev.frame_id < st.handDrawn) return;
         st.handDrawn = ev.frame_id;
-        drawHands(ev.content, s, ev.frame_id);
+        readHands(ev.content, s, ev.frame_id, at);
       } else if (ev.frame != null && (ev.type === "frame.dropped" || ev.type === "error")) st.handFlight.delete(ev.frame);
     },
   });
@@ -171,40 +192,40 @@ function openHands() {
   st.handFlight = new Map();
   st.handFrames = 0;
   st.handDrawn = -1;
+  st.handShown = null;
   s.open().catch(() => {});
   handLoop(s);
+  paintHands(s);
 }
 
 function closeHands() {
   st.hands?.close();
   st.hands = null;
-  clearTimeout(st.handTimer);
+  st.handShown = null;
   clearHands();
 }
 
 async function handLoop(s) {
   let sentAt = 0;
+  let grabMs = 0;
   while (st.hands === s && s.wanted) {
     const now = performance.now();
-    let oldest = now;
-    for (const [frame, at] of st.handFlight) {
-      if (now - at > HAND_LOST_MS) st.handFlight.delete(frame);
-      else oldest = Math.min(oldest, at);
-    }
-    const limit = now - oldest > HAND_SLOW_MS ? s.info?.max_inflight || 1 : 1;
-    if (!s.ready || !st.stream || st.handFlight.size >= limit) {
-      await sleep(30);
+    for (const [frame, at] of st.handFlight) if (now - at > HAND_LOST_MS) st.handFlight.delete(frame);
+    if (!s.ready || !st.stream || st.handFlight.size >= (s.info?.max_inflight || 1)) {
+      await sleep(20);
       continue;
     }
-    const pace = 1000 / (s.info?.max_fps || 10) + 10 - (now - sentAt);
+    const pace = 1000 / (s.info?.max_fps || 10) + 5 - (now - sentAt) - grabMs;
     if (pace > 0) await sleep(pace);
+    const at = performance.now();
     const buf = await grabFrame(handGrab, HAND_FRAME_WIDTH, 0.7);
     if (!buf || st.hands !== s || !s.sendFrame(buf)) {
       await sleep(100);
       continue;
     }
     sentAt = performance.now();
-    st.handFlight.set(++st.handFrames, sentAt);
+    grabMs = Math.min(40, sentAt - at);
+    st.handFlight.set(++st.handFrames, at);
   }
 }
 

@@ -1,5 +1,6 @@
 import { GatewaySession } from "./gateway.js";
 import { readCount, AnswerTracker } from "./fingers.js";
+import { handShapes, coverMap, HAND_FRAME_WIDTH } from "./hands.js";
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -10,6 +11,8 @@ const TOUR_KEY = "snaq-live:toured";
 const READY_KEY = "snaq-live:ready";
 const BUSY = "The answer reader is busy. Try again in a moment.";
 const FRAME_TIMEOUT_MS = 3000;
+const HAND_STALE_MS = 600;
+const HAND_CANVASES = ["handsSetup", "handsPip"];
 const TOUR = [
   ["Fingers are your answers.", "Each answer has a number. Hold up that many fingers to pick it."],
   ["Five seconds to think.", "The timer starts after you press Start. Your last steady answer counts at 0."],
@@ -20,6 +23,9 @@ const st = {
   playerId: localStorage.getItem(PLAYER_KEY) || newId(),
   stream: null,
   session: null,
+  hands: null,
+  handBusy: false,
+  handTimer: null,
   refusal: "",
   note: "",
   active: false,
@@ -79,23 +85,119 @@ function stopCamera() {
   st.stream = null;
 }
 
-async function grabFrame() {
-  const v = $("play").classList.contains("hidden") ? $("video") : $("pipVideo");
+const liveVideo = () => ($("play").classList.contains("hidden") ? $("video") : $("pipVideo"));
+
+async function grabFrame(c = $("grab"), w = 640, quality = 0.82) {
+  const v = liveVideo();
   if (!v.videoWidth) return null;
-  const c = $("grab");
-  const w = 640;
   const h = Math.round((v.videoHeight / v.videoWidth) * w) || 480;
   c.width = w;
   c.height = h;
   c.getContext("2d").drawImage(v, 0, 0, w, h);
-  const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.82));
+  const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", quality));
   return blob ? blob.arrayBuffer() : null;
+}
+
+const handGrab = document.createElement("canvas");
+
+function clearHands() {
+  for (const id of HAND_CANVASES) {
+    const c = $(id);
+    c.getContext("2d").clearRect(0, 0, c.width, c.height);
+  }
+}
+
+function drawHands(content) {
+  clearTimeout(st.handTimer);
+  st.handTimer = setTimeout(clearHands, HAND_STALE_MS);
+  const shapes = handShapes(content);
+  const v = liveVideo();
+  for (const id of HAND_CANVASES) {
+    const c = $(id);
+    const box = c.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(box.width * dpr);
+    const h = Math.round(box.height * dpr);
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+    const g = c.getContext("2d");
+    g.clearRect(0, 0, w, h);
+    if (!w || !h || !v.videoWidth) continue;
+    const map = coverMap(v.videoWidth, v.videoHeight, w, h);
+    const unit = Math.max(1, w / 220);
+    g.lineCap = "round";
+    g.lineWidth = 2 * unit;
+    for (const hand of shapes) {
+      g.strokeStyle = "rgba(244, 122, 90, 0.95)";
+      g.beginPath();
+      for (const [a, b] of hand.lines) {
+        g.moveTo(...map(a));
+        g.lineTo(...map(b));
+      }
+      g.stroke();
+      g.fillStyle = "#fff";
+      for (const tip of hand.tips) {
+        g.beginPath();
+        g.arc(...map(tip), 2.2 * unit, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  }
+}
+
+function openHands() {
+  if (st.hands) return;
+  const s = new GatewaySession({
+    url: `${location.origin.replace(/^http/, "ws")}/api/hands`,
+    maxRetries: 0,
+    onEvent: (ev) => {
+      if (st.hands !== s) return;
+      if (ev.type === "realtime.delta.v1alpha") {
+        st.handBusy = false;
+        drawHands(ev.content);
+      } else if (ev.type === "frame.dropped" || (ev.type === "error" && ev.frame != null)) st.handBusy = false;
+    },
+  });
+  st.hands = s;
+  st.handBusy = false;
+  s.open().catch(() => {});
+  handLoop(s);
+}
+
+function closeHands() {
+  st.hands?.close();
+  st.hands = null;
+  clearTimeout(st.handTimer);
+  clearHands();
+}
+
+async function handLoop(s) {
+  let sentAt = 0;
+  while (st.hands === s && s.wanted) {
+    const waited = performance.now() - sentAt;
+    if (!s.ready || !st.stream || (st.handBusy && waited < 1500)) {
+      await sleep(40);
+      continue;
+    }
+    const pace = 1000 / (s.info?.max_fps || 10) + 10 - waited;
+    if (pace > 0) await sleep(pace);
+    const buf = await grabFrame(handGrab, HAND_FRAME_WIDTH, 0.7);
+    if (!buf || st.hands !== s || !s.sendFrame(buf)) {
+      await sleep(100);
+      continue;
+    }
+    st.handBusy = true;
+    sentAt = performance.now();
+  }
 }
 
 async function openReader() {
   if (st.session) return;
   st.refusal = "";
   st.session = new GatewaySession({ url: `${location.origin.replace(/^http/, "ws")}/api/reader`, onEvent, onStatus, maxRetries: 4 });
+  openHands();
   await st.session.open();
   readLoop();
 }
@@ -159,6 +261,7 @@ function clearPlay() {
 }
 
 function closeReader() {
+  closeHands();
   st.reading = false;
   st.session?.close();
   st.session = null;
@@ -381,12 +484,12 @@ async function askQuestion(i, q, t, mine) {
     },
     mine,
   );
+  if (!mine()) return;
   $("ringText").textContent = "0";
   arc.style.strokeDashoffset = "119.4";
   st.playing = false;
   st.sendPhase = false;
   st.tag++;
-  if (!mine()) return;
   const choice = st.tracker.choiceIndex;
   const ms = st.tracker.elapsedMs;
   let res;
@@ -556,7 +659,10 @@ function route() {
     renderTour();
     return show("tour");
   }
-  if (h === "setup") return enterSetup();
+  if (h === "setup") {
+    if (st.active) leavePlay();
+    return enterSetup();
+  }
   if (h === "leaderboard") return loadBoard();
   if (h === "progress") return loadProgress();
   if (h === "how") return show("how");

@@ -64,6 +64,7 @@
         </div>
         <div class="cam-box">
           <video id="video" autoplay playsinline muted></video>
+          <canvas id="handsSetup" class="hands"></canvas>
           <div class="cam-chip" id="setupChip">Starting camera…</div>
           <button id="camBtn" class="btn light hidden">Allow camera</button>
         </div>
@@ -84,7 +85,7 @@
         <div><h3 id="pvTitle"></h3><p id="pvWhy"></p></div>
         <div class="next" id="pvNext"></div>
       </div>
-      <div class="pip"><video id="pipVideo" autoplay playsinline muted></video><span id="pipChip">–</span></div>
+      <div class="pip"><video id="pipVideo" autoplay playsinline muted></video><canvas id="handsPip" class="hands"></canvas><span id="pipChip">–</span></div>
       <div id="countdown" class="countdown hidden"><div class="cd"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="54" /><circle id="cdArc" cx="60" cy="60" r="54" pathLength="100" /></svg><small id="cdLabel">GET READY</small><b id="cdNum"></b></div></div>
     </section>
 

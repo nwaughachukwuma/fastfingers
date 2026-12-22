@@ -37,6 +37,22 @@ const grabbed = (page) =>
     for (let i = 0; i < d.length; i += 97) h = (h * 31 + d[i]) | 0;
     return h;
   });
+const inked = (page, id) =>
+  page.evaluate((id) => {
+    const c = document.getElementById(id);
+    if (!c.width || !c.height) return 0;
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+    return n;
+  }, id);
+const drawn = (page, id) => page.waitForFunction((id) => {
+  const c = document.getElementById(id);
+  if (!c.width || !c.height) return false;
+  const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+  for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return true;
+  return false;
+}, id, { timeout: 8000 }).then(() => true, () => false);
 const setLabel = (l) => fetch(`${mock.http}/mock/label/${l}`, { method: "POST" });
 
 let browser;
@@ -75,7 +91,7 @@ try {
     if (text.includes("ek_") || text.includes("vlm_test_key")) secrets.push(r.url());
   });
   page.on("websocket", (ws) => {
-    check(ws.url() === `ws://127.0.0.1:${PORT}/api/reader`, `the browser opens its socket to the site only (${ws.url()})`);
+    check(/^ws:\/\/127\.0\.0\.1:8788\/api\/(reader|hands)$/.test(ws.url()), `the browser opens its socket to the site only (${ws.url()})`);
     ws.on("framereceived", (f) => typeof f.payload === "string" && (f.payload.includes("ek_") || f.payload.includes("vlm_test_key")) && secrets.push("socket"));
   });
   await page.goto(SITE);
@@ -96,6 +112,7 @@ try {
   await page.waitForFunction(() => !document.getElementById("startBtn").disabled, null, { timeout: 15000 });
   await page.waitForFunction(() => document.getElementById("setupChip").textContent.includes("2"), null, { timeout: 5000 });
   check(true, "setup shows the live finger count (I see 2)");
+  check(await drawn(page, "handsSetup"), "setup draws the tracked hand over the camera");
   await page.fill("#nameInput", "Test Pilot");
   await page.screenshot({ path: `${OUT}03_setup.png` });
   await setLabel("none");
@@ -122,6 +139,7 @@ try {
       const first = await grabbed(page);
       await wait(700);
       check(first !== (await grabbed(page)), "frames sent during a question are fresh camera frames");
+      check(await drawn(page, "handsPip"), "the tracked hand is drawn over the small camera view during a question");
     }
     if (step === "switch") {
       await setLabel(wrong);
@@ -152,7 +170,11 @@ try {
   check(s.maxOpen <= 1, `at most one gateway socket open at a time (max ${s.maxOpen})`);
   check(s.open === 0, `socket closed after the game (open ${s.open})`);
   check(s.inflightViolations === 0, `one frame in flight at a time (violations ${s.inflightViolations})`);
-  check(s.creates.every((c) => c.model === "google/gemma4-26b-a4b-it" && c.detail === "auto"), "sessions use Gemma 4 26B at detail auto");
+  check(s.creates.length > 0 && s.creates.every((c) => c.model === "google/gemma4-26b-a4b-it" && c.detail === "auto"), "answers are read by Gemma 4 26B at detail auto");
+  check(s.hands.creates.length > 0 && s.hands.creates.every((c) => c.model === "geopavlakos/hamer" && c.method === "pose"), "hand tracking runs on HaMeR pose");
+  check(s.hands.maxOpen <= 1 && s.hands.open === 0, `one hand tracking socket per game, closed at the end (max ${s.hands.maxOpen}, open ${s.hands.open})`);
+  check(s.hands.rateDrops === 0, `hand tracking frames stay under the session rate (${s.hands.reads} reads, ${s.hands.rateDrops} rate drops)`);
+  check((await inked(page, "handsPip")) === 0, "the hand drawing is cleared after the game");
   console.log(`     reads sent during setup and game: ${s.reads}`);
   await page.click("#results a[href='#/leaderboard']");
   await page.waitForSelector("#boardBody tr.you");
@@ -184,6 +206,17 @@ try {
   const again = await page.evaluate(() => window.__cd.splice(0).join(""));
   check(again === "54321", `second game starts with the same clean countdown (${again})`);
   check((await page.evaluate(() => localStorage.getItem("snaq-live:name"))) === "Test Pilot", "the name is kept for the next game");
+  await fetch(`${mock.http}/mock/provisioning/on`, { method: "POST" });
+  await setLabel("four");
+  await page.click("#menuBtn");
+  await page.click("#menuList a[href='#/setup']");
+  await page.waitForSelector("#setup:not(.hidden)");
+  const ready = await page.waitForFunction(() => !document.getElementById("startBtn").disabled, null, { timeout: 15000 }).then(() => true, () => false);
+  check(ready, "opening Your name during a game stops the game and the get-ready screen works");
+  const sees = await page.waitForFunction(() => document.getElementById("setupChip").textContent.includes("4"), null, { timeout: 8000 }).then(() => true, () => false);
+  check(sees && (await inked(page, "handsSetup")) === 0, "the answer reader works when hand tracking is not available");
+  await fetch(`${mock.http}/mock/provisioning/off`, { method: "POST" });
+  await page.screenshot({ path: `${OUT}12_setup_no_tracking.png` });
   check(secrets.length === 0, `no key or secret reaches the browser ${secrets.join(" | ")}`);
   check(errors.length === 0, `no page errors ${errors.join(" | ")}`);
 } catch (e) {

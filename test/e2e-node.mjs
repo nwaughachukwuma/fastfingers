@@ -4,6 +4,7 @@ import { startMock } from "./mock-gateway.mjs";
 import { BANK } from "../lib/bank.js";
 import { GatewaySession } from "../public/gateway.js";
 import { readCount, AnswerTracker, LABELS } from "../public/fingers.js";
+import { handShapes } from "../public/hands.js";
 
 const PORT = 8789;
 const SITE = `http://127.0.0.1:${PORT}`;
@@ -28,15 +29,15 @@ for (let i = 0; i < 120; i++) {
   await wait(500);
 }
 const READER = `ws://127.0.0.1:${PORT}/api/reader`;
-async function probe() {
+async function probe(url = READER) {
   const events = [];
   let decide;
   const s = new GatewaySession({
-    url: READER,
+    url,
     maxRetries: 0,
     onEvent: (ev) => {
       events.push(JSON.stringify(ev));
-      if (ev.type === "decision") decide?.(ev);
+      if (ev.type === "decision" || ev.type === "realtime.delta.v1alpha") decide?.(ev);
     },
   });
   await s.open();
@@ -49,7 +50,8 @@ async function probe() {
       setTimeout(() => r(null), 3000);
     });
     s.sendFrame(FRAME);
-    read = readCount(await got);
+    const ev = await got;
+    read = ev?.type === "decision" ? readCount(ev) : ev;
   }
   s.close();
   await wait(300);
@@ -177,8 +179,23 @@ try {
   const hop = await probe();
   await fetch(`${mock.http}/mock/redirect/off`, { method: "POST" });
   check(hop.live && hop.read?.count === 0 && mock.state.redirects === 1 && !hop.events.some((e) => e.includes("redirect") || e.includes("ek_")), "an edge redirect is followed on the server and hidden from the browser");
+  const HANDS = `ws://127.0.0.1:${PORT}/api/hands`;
+  check((await fetch(`${SITE}/api/hands`)).status === 426, "hand tracking takes sockets only");
+  await setLabel("three");
+  const hands = await probe(HANDS);
+  const made = mock.state.hands.creates.at(-1);
+  check(hands.live && handShapes(hands.read?.content).length === 1 && made?.model === "geopavlakos/hamer" && made.method === "pose" && made.version === "v1alpha", "hand tracking opens HaMeR pose on the Realtime socket and returns hand joints");
+  check(!hands.events.some((e) => e.includes("ek_") || e.includes("vlm_test_key")), "no key or secret in hand tracking events");
+  await fetch(`${mock.http}/mock/provisioning/on`, { method: "POST" });
+  const cold = await probe(HANDS);
+  await fetch(`${mock.http}/mock/provisioning/off`, { method: "POST" });
+  check(!cold.live && cold.events.some((e) => e.includes("model_provisioning_error")), "a HaMeR cold start closes hand tracking only");
+  const handsThird = await probe(HANDS);
+  const handsLimited = await probe(HANDS);
+  check(handsThird.live && !handsLimited.live && handsLimited.events.some((e) => e.includes("reader.refused")), "hand tracking has its own per-IP limit");
+  await setLabel("none");
   const third = await probe();
-  check(third.live, "a third reader inside the limit opens");
+  check(third.live, "a third reader inside the limit opens, so hand tracking does not use up reader plays");
   const limited = await probe();
   check(!limited.live && limited.events.some((e) => e.includes("reader.refused") && e.includes("this hour")), "per-IP reader limit holds and says why");
 } catch (e) {

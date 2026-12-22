@@ -32,6 +32,16 @@ Live: https://gw-fastfingers.pages.dev
 - Model: `google/gemma4-26b-a4b-it` (set `SYSTEMONE_MODEL`). See Accuracy for why it is not DiffusionGemma.
 - EmbeddingGemma 2 is not used. It cannot make a count more accurate; it only skipped unchanged frames in Live Reactions.
 
+## Hand tracking
+
+HaMeR draws the skeleton of each hand over the camera view. It does not read answers: Gemma 4 does that.
+
+- One HaMeR session per game on the Realtime API socket `WS /v1/ws`, model `geopavlakos/hamer` (set `HANDS_MODEL`), method `pose`. The server opens it through `WS /api/hands`.
+- The page sends one 480 px JPEG at a time, at up to the `max_fps` of the session, and draws the 2D joints of each hand with a detection score of 0.5 or more.
+- HaMeR needs a person in the frame to find a hand.
+- The game does not depend on it. When HaMeR is busy, starting up or refused, the page shows no skeleton and the game continues.
+- Hand tracking has its own per-IP and per-day limits, with the same values as the reader. It does not use up reader plays.
+
 ## Free play and abuse limits
 
 - One key pays for every player. It stays in the Pages Function secret `VLMRUN_API_KEY`. The browser opens `WS /api/reader` on the site; the Function opens the SystemOne session with the key and relays frames and decisions. No key or client secret reaches the browser.
@@ -44,6 +54,7 @@ Live: https://gw-fastfingers.pages.dev
 | Route | Use |
 |---|---|
 | `WS /api/reader` | Finger reader. Send JPEG frames, receive `decision` events. A refused socket gets `reader.refused` with a reason. |
+| `WS /api/hands` | Hand tracking. Send JPEG frames, receive `realtime.delta.v1alpha` items with the joints of each hand. |
 | `POST /api/game/start` | `{playerId, name}` → `gameId`, 10 questions without answers, timing. |
 | `POST /api/game/answer` | `{gameId, index, choice, ms}` → `correct, answer, why`. |
 | `POST /api/game/finish` | `{gameId}` → `correct, total, avgMs, rank`. |
@@ -54,7 +65,7 @@ Live: https://gw-fastfingers.pages.dev
 
 ```bash
 npm install
-npm test                         # 11 unit tests
+npm test                         # 15 unit tests
 npm run db:local                 # create the local D1 tables
 node test/e2e-node.mjs           # full 10-question game on a mock gateway 
 npx playwright install chromium && PLAYWRIGHT_PATH=$(npm root -g)/playwright node test/e2e.mjs   # same game in Chromium with a fake camera, saves screenshots to test/out/

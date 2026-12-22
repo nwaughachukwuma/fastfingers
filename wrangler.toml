@@ -4,6 +4,7 @@ compatibility_date = "2026-12-01"
 
 [vars]
 SYSTEMONE_MODEL = "google/gemma4-26b-a4b-it"
+HANDS_MODEL = "geopavlakos/hamer"
 SESSIONS_PER_IP_HOUR = "30"
 SESSIONS_PER_DAY = "5000"
 GAMES_PER_IP_HOUR = "60"

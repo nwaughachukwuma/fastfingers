@@ -67,6 +67,7 @@ h2 { font-size: 32px; letter-spacing: -.03em; margin: 6px 0 12px; }
 .cam-box { position: relative; border-radius: 18px; overflow: hidden; background: #0d1715; aspect-ratio: 4 / 3; display: grid; place-items: center; }
 .cam-box video, .pip video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
 .cam-box video { position: absolute; inset: 0; }
+.hands { position: absolute; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); pointer-events: none; }
 .cam-chip { position: absolute; left: 14px; bottom: 14px; background: rgba(255,255,255,.92); border-radius: 999px; padding: 8px 14px; font: 600 14px var(--sans); }
 .cam-chip b { color: var(--coral); font-size: 18px; margin-left: 4px; }
 
